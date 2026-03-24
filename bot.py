@@ -143,7 +143,6 @@ def get_chat_id(message: Message) -> int:
 
 def get_message_id(message: Message) -> str:
     """Получает ID сообщения"""
-    # Пробуем разные варианты
     if hasattr(message, 'message_id'):
         return str(message.message_id)
     elif hasattr(message, 'id'):
@@ -442,144 +441,133 @@ async def handle_message(message: Message, context: Context):
         }
         save_message_data(message_id, message_data)
         
-        # Отправляем клавиатуру выбора водяного знака
-        await send_watermark_choice(chat_id, message_id)
+        # Отправляем клавиатуру выбора водяного знака - просто текстом
+        await send_watermark_choice_simple(chat_id, message_id)
         break
 
-async def send_watermark_choice(chat_id: int, message_id: str):
-    """Отправляет клавиатуру выбора водяного знака"""
-    keyboard = {"inline_keyboard": []}
-    
-    for wm in WATERMARKS:
+async def send_watermark_choice_simple(chat_id: int, message_id: str):
+    """Отправляет простой текст с вариантами водяных знаков"""
+    text = "🎨 Какой водяной знак наложить?\n\n"
+    for i, wm in enumerate(WATERMARKS, 1):
         if wm.get("active", True):
-            keyboard["inline_keyboard"].append([{
-                "text": wm["text"],
-                "callback_data": f"{message_id}_{wm['callback_data']}"
-            }])
+            text += f"{i}. {wm['text']}\n"
     
-    if keyboard["inline_keyboard"]:
-        sent_msg = await bot.send_message(
-            chat_id=chat_id,
-            text="🎨 Какой водяной знак наложить?",
-            reply_markup=keyboard
-        )
-        
-        # Сохраняем ID сообщения с клавиатурой
-        if sent_msg and hasattr(sent_msg, 'message_id'):
-            data = load_message_data(message_id)
-            if data:
-                data["reply1_id"] = sent_msg.message_id
-                save_message_data(message_id, data)
+    text += "\nНапишите номер выбранного варианта:"
+    
+    await bot.send_message(chat_id=chat_id, text=text)
 
-# Обработчик callback запросов
-@dp.message_callback()
-async def handle_callback(callback: Callback, context: Context):
-    """Обработчик callback запросов"""
-    if not callback.payload:
+# Обработчик для текстовых ответов (выбор водяного знака)
+@dp.message_created()
+async def handle_text_choice(message: Message, context: Context):
+    """Обработчик текстовых ответов для выбора водяного знака"""
+    chat_id = get_chat_id(message)
+    user_id = get_user_id(message)
+    
+    # Проверяем, есть ли у пользователя активная сессия
+    # Ищем файлы пользователя в папке
+    chat_dir = get_chat_dir(user_id)
+    files = list(chat_dir.glob("*.jpg"))
+    if not files:
         return
     
-    logger.info(f"Received callback: {callback.payload}")
+    # Получаем текст сообщения
+    text = message.message.body.text if hasattr(message, 'message') and hasattr(message.message, 'body') else ""
     
-    # Проверяем, есть ли уже позиция в callback
-    if "+" in callback.payload:
-        # Это выбор позиции
-        parts = callback.payload.split("_")
-        if len(parts) >= 3:
-            message_id = parts[0]
-            position_callback = parts[2] if len(parts) > 2 else parts[1]
-            
-            # Получаем данные сообщения
-            data = load_message_data(message_id)
-            if not data:
-                await bot.send_callback(
-                    callback_id=callback.callback_id,
-                    notification="Ошибка: данные не найдены"
-                )
-                return
-            
-            # Получаем водяной знак и позицию
-            watermark = get_watermark_by_callback(data.get("watermark"))
-            position = get_position_by_callback(position_callback)
-            
-            if not watermark or not position:
-                await bot.send_callback(
-                    callback_id=callback.callback_id,
-                    notification="Ошибка: параметры не найдены"
-                )
-                return
-            
-            # Удаляем предыдущие сообщения
-            if data.get("reply1_id"):
-                try:
-                    await bot.delete_message(chat_id=callback.message.chat.id, message_id=data["reply1_id"])
-                except:
-                    pass
-            if data.get("reply2_id"):
-                try:
-                    await bot.delete_message(chat_id=callback.message.chat.id, message_id=data["reply2_id"])
-                except:
-                    pass
-            
-            await bot.send_callback(
-                callback_id=callback.callback_id,
-                notification=f"Выбран водяной знак {watermark['text']} и расположение {position['text']}. Ожидайте завершения работы."
-            )
-            
-            # Редактируем сообщение
-            await bot.edit_message(
-                message_id=callback.message.message_id,
-                text=f"✅ Выбран водяной знак {watermark['text']} и расположение {position['text']}. Обработка началась..."
-            )
-            
-            # Запускаем обработку
-            asyncio.create_task(process_file(data, watermark, position, callback.message.chat.id))
+    if not text or not text.strip():
+        return
     
-    else:
-        # Это выбор водяного знака
-        parts = callback.payload.split("_")
-        if len(parts) >= 2:
-            message_id = parts[0]
-            watermark_callback = parts[1]
+    # Пытаемся получить выбор
+    try:
+        choice = int(text.strip())
+        if 1 <= choice <= len(WATERMARKS):
+            watermark = WATERMARKS[choice - 1]
             
-            # Получаем данные сообщения
+            # Ищем последний загруженный файл
+            latest_file = max(files, key=lambda p: p.stat().st_ctime)
+            
+            # Загружаем данные сообщения
+            message_id = latest_file.stem
             data = load_message_data(message_id)
+            
             if not data:
-                await bot.send_callback(
-                    callback_id=callback.callback_id,
-                    notification="Ошибка: данные не найдены"
-                )
+                await bot.send_message(chat_id, "❌ Ошибка: данные не найдены")
                 return
             
             # Сохраняем выбранный водяной знак
-            data["watermark"] = watermark_callback
+            data["watermark"] = watermark["callback_data"]
             save_message_data(message_id, data)
             
             # Отправляем клавиатуру выбора позиции
-            keyboard = {"inline_keyboard": []}
-            for pos in POSITIONS:
-                keyboard["inline_keyboard"].append([{
-                    "text": pos["text"],
-                    "callback_data": f"{message_id}_pos_{pos['callback_data']}"
-                }])
-            
-            sent_msg = await bot.send_message(
-                chat_id=callback.message.chat.id,
-                text="📍 Где разместить водяной знак?",
-                reply_markup=keyboard
-            )
-            
-            # Сохраняем ID сообщения
-            if sent_msg and hasattr(sent_msg, 'message_id'):
-                data["reply2_id"] = sent_msg.message_id
-                save_message_data(message_id, data)
-            
-            await bot.send_callback(callback_id=callback.callback_id)
-            
-            # Удаляем сообщение с выбором водяного знака
-            await bot.delete_message(
-                chat_id=callback.message.chat.id,
-                message_id=callback.message.message_id
-            )
+            await send_position_choice_simple(chat_id, message_id)
+        else:
+            await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
+    except ValueError:
+        await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
+
+async def send_position_choice_simple(chat_id: int, message_id: str):
+    """Отправляет простой текст с вариантами позиций"""
+    text = "📍 Где разместить водяной знак?\n\n"
+    for i, pos in enumerate(POSITIONS, 1):
+        text += f"{i}. {pos['text']}\n"
+    
+    text += "\nНапишите номер выбранного варианта:"
+    
+    sent_msg = await bot.send_message(chat_id=chat_id, text=text)
+    
+    # Сохраняем ID сообщения
+    data = load_message_data(message_id)
+    if data and sent_msg and hasattr(sent_msg, 'message_id'):
+        data["reply2_id"] = sent_msg.message_id
+        save_message_data(message_id, data)
+
+# Обработчик для выбора позиции
+@dp.message_created()
+async def handle_position_choice(message: Message, context: Context):
+    """Обработчик текстовых ответов для выбора позиции"""
+    chat_id = get_chat_id(message)
+    user_id = get_user_id(message)
+    
+    # Получаем текст сообщения
+    text = message.message.body.text if hasattr(message, 'message') and hasattr(message.message, 'body') else ""
+    
+    if not text or not text.strip():
+        return
+    
+    # Ищем активную сессию
+    chat_dir = get_chat_dir(user_id)
+    data_files = list(Config.DATA_DIR.glob("*"))
+    
+    for data_file in data_files:
+        if data_file.is_file():
+            data = load_message_data(data_file.name)
+            if data and data.get("user_id") == user_id and data.get("watermark") and not data.get("position"):
+                try:
+                    choice = int(text.strip())
+                    if 1 <= choice <= len(POSITIONS):
+                        position = POSITIONS[choice - 1]
+                        
+                        # Получаем водяной знак
+                        watermark = get_watermark_by_callback(data["watermark"])
+                        
+                        if watermark:
+                            data["position"] = position["callback_data"]
+                            save_message_data(data_file.name, data)
+                            
+                            # Отправляем сообщение о начале обработки
+                            await bot.send_message(
+                                chat_id=chat_id,
+                                text=f"✅ Выбран водяной знак {watermark['text']} и расположение {position['text']}. Обработка началась..."
+                            )
+                            
+                            # Запускаем обработку
+                            asyncio.create_task(process_file(data, watermark, position, chat_id))
+                            return
+                    else:
+                        await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
+                        return
+                except ValueError:
+                    await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
+                    return
 
 async def process_file(data: dict, watermark: dict, position: dict, chat_id: int):
     """Обрабатывает файл: изменяет размер, накладывает водяной знак, отправляет результат"""
