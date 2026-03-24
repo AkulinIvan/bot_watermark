@@ -275,9 +275,10 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                 # Накладываем водяной знак
                 img.paste(watermark, (int(x), int(y)), watermark)
             
-            # Сохраняем результат в PNG (поддерживает прозрачность)
+            # Сохраняем результат в PNG
             output_path = output_path.with_suffix('.png')
             img.save(output_path, format='PNG', optimize=True)
+            logger.info(f"Image saved to {output_path}")
             return True
             
     except Exception as e:
@@ -312,6 +313,7 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
         watermark.close()
         final.close()
         
+        logger.info(f"Video saved to {output_path}")
         return True
     except Exception as e:
         logger.error(f"Error processing video: {e}")
@@ -341,18 +343,14 @@ def get_attachments_from_message(message: Message) -> List[dict]:
     """Извлекает вложения из сообщения"""
     attachments = []
     
-    # Вложения находятся в message.message.body.attachments
     if hasattr(message, 'message') and message.message:
         if hasattr(message.message, 'body') and message.message.body:
             if hasattr(message.message.body, 'attachments') and message.message.body.attachments:
                 for att in message.message.body.attachments:
                     logger.info(f"Found attachment: {att}")
-                    
-                    # Определяем тип вложения
                     att_type = att.type if hasattr(att, 'type') else None
                     
                     if att_type == 'image':
-                        # Получаем URL изображения
                         if hasattr(att, 'payload') and hasattr(att.payload, 'url'):
                             url = att.payload.url
                             attachments.append({
@@ -414,7 +412,6 @@ async def handle_all_messages(message: Message, context: Context):
     
     logger.info(f"=== Processing message from user {user_id} in chat {chat_id} ===")
     
-    # Получаем текст сообщения
     text = ""
     if hasattr(message, 'message') and hasattr(message.message, 'body'):
         if hasattr(message.message.body, 'text'):
@@ -422,16 +419,13 @@ async def handle_all_messages(message: Message, context: Context):
             if text:
                 logger.info(f"Text content: '{text}'")
     
-    # Получаем вложения
     attachments = get_attachments_from_message(message)
     
-    # Если есть вложения - обрабатываем как медиа
     if attachments:
         logger.info(f"Found {len(attachments)} attachment(s)")
         await handle_media_message(chat_id, user_id, attachments)
         return
     
-    # Если есть текст - обрабатываем как текстовый ответ
     if text and text.strip():
         logger.info(f"Processing as text message: '{text}'")
         await handle_text_message(chat_id, user_id, text.strip())
@@ -443,7 +437,6 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
     """Обрабатывает медиа-сообщения"""
     logger.info(f"Handling media message from user {user_id}")
     
-    # Скачиваем файл
     for att in attachments:
         if 'url' not in att:
             continue
@@ -453,18 +446,15 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
             await bot.send_message(chat_id, "❌ Ошибка при загрузке файла")
             return
         
-        # Сохраняем данные сообщения
         file_name = att.get('file_name', f"{uuid.uuid4()}.jpg")
         output_path = file_path.parent / change_filename(file_name)
         
-        # Перемещаем файл в папку пользователя
         chat_dir = get_chat_dir(user_id)
         final_path = chat_dir / file_name
         file_path.rename(final_path)
         
         logger.info(f"File saved to: {final_path}")
         
-        # Создаем уникальный ID для сессии
         session_id = str(uuid.uuid4())
         
         message_data = {
@@ -479,7 +469,6 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
         }
         save_message_data(session_id, message_data)
         
-        # Отправляем выбор водяного знака
         await send_watermark_choice(chat_id, session_id)
         break
 
@@ -510,7 +499,6 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
     """Обрабатывает текстовые ответы"""
     logger.info(f"Handling text message: '{text}' from user {user_id}")
     
-    # Ищем активную сессию пользователя
     session_files = list(Config.DATA_DIR.glob("*"))
     logger.info(f"Searching in {len(session_files)} session files")
     
@@ -594,7 +582,6 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         logger.info(f"Watermark: {watermark_path}")
         logger.info(f"Position: {position['callback_data']}")
         
-        # Отправляем действие "печатает" (TYPING_ON)
         await bot.send_action(chat_id, SenderAction.TYPING_ON)
         
         mime_type = data.get("mime_type", "")
@@ -612,30 +599,67 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
             return
         
         final_output = output_path.with_suffix('.png' if mime_type.startswith('image/') else '.mp4')
-        logger.info(f"Output file: {final_output}")
+        logger.info(f"Output file exists: {final_output.exists()}")
         
         if final_output.exists():
-            # Загружаем файл
-            upload_data = await bot.get_upload_url(UploadType.IMAGE)
-            
-            with open(final_output, 'rb') as f:
+            # Отправляем файл напрямую, создавая InputMedia из локального файла
+            try:
+                # Создаем InputMedia с путем к файлу
+                input_media = InputMedia(str(final_output))
+                
+                # Устанавливаем mime_type если нужно
+                if hasattr(input_media, 'mime_type'):
+                    input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
+                
+                # Отправляем сообщение с файлом
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="🖼️ Ваш файл с водяным знаком готов!",
+                    attachments=[input_media]
+                )
+                logger.info("File sent successfully")
+                
+            except Exception as e:
+                logger.error(f"Error sending file directly: {e}")
+                
+                # Если не получилось отправить напрямую, пробуем загрузить через API
+                logger.info("Trying upload via API...")
+                upload_data = await bot.get_upload_url(UploadType.FILE)
+                logger.info(f"Upload URL: {upload_data.url}")
+                
+                with open(final_output, 'rb') as f:
+                    file_content = f.read()
+                
                 async with aiohttp.ClientSession() as session:
-                    async with session.put(upload_data.url, data=f) as response:
+                    form_data = aiohttp.FormData()
+                    form_data.add_field('data', file_content, filename=final_output.name)
+                    
+                    async with session.post(upload_data.url, data=form_data) as response:
                         if response.status == 200:
                             result = await response.json()
+                            logger.info(f"Upload result: {result}")
                             
-                            input_media = InputMedia(
-                                file_id=result.get('fileId', result.get('id')),
-                                mime_type='image/png' if mime_type.startswith('image/') else 'video/mp4',
-                                file_name=change_filename(data["file_name"]).replace('.jpg', '.png')
-                            )
+                            file_id = result.get('fileId') or result.get('id')
                             
-                            await bot.send_message(
-                                chat_id=chat_id,
-                                text="🖼️ Ваш файл с водяным знаком готов!",
-                                attachments=[input_media]
-                            )
-                            logger.info("File sent successfully")
+                            if file_id:
+                                # Создаем InputMedia с file_id
+                                input_media = InputMedia(file_id)
+                                if hasattr(input_media, 'mime_type'):
+                                    input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
+                                
+                                await bot.send_message(
+                                    chat_id=chat_id,
+                                    text="🖼️ Ваш файл с водяным знаком готов!",
+                                    attachments=[input_media]
+                                )
+                                logger.info("File sent successfully via upload")
+                            else:
+                                logger.error(f"No file_id in response: {result}")
+                                await bot.send_message(chat_id, "❌ Ошибка: не удалось получить ID файла")
+                        else:
+                            response_text = await response.text()
+                            logger.error(f"Failed to upload file: {response.status}, {response_text}")
+                            await bot.send_message(chat_id, f"❌ Ошибка загрузки файла: {response.status}")
         
         # Удаляем временные файлы
         if file_path.exists():
@@ -646,12 +670,14 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         delete_message_data(data["session_id"])
         
     except Exception as e:
-        logger.error(f"Error processing file: {e}")
+        logger.error(f"Error processing file: {e}", exc_info=True)
         try:
             await bot.send_message(chat_id, f"❌ Ошибка при обработке: {str(e)[:100]}")
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
-
+            
+                        
+            
 # Обработчик команды /start
 @dp.message_created(Command("start"))
 async def start_command(message: Message, context: Context):
@@ -675,7 +701,6 @@ async def main():
     for wm in WATERMARKS:
         logger.info(f"  • {wm['text']}")
     
-    # Проверяем наличие водяных знаков
     for wm in WATERMARKS:
         wm_path = Config.WATERMARKS_DIR / wm["path"]
         if wm_path.exists():
