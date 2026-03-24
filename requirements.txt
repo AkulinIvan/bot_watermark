@@ -1,0 +1,7 @@
+maxapi
+Pillow
+moviepy
+numpy
+aiohttp
+python-multipart
+uvicorn
