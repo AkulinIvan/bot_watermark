@@ -304,6 +304,7 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
 def process_video(input_path: Path, output_path: Path, watermark_path: Path, position: str) -> bool:
     """Обрабатывает видео: накладывает водяной знак"""
     if not MOVIEPY_AVAILABLE:
+        logger.warning("MoviePy not available, skipping video processing")
         return False
     
     try:
@@ -321,10 +322,13 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
             try:
                 # Пробуем старый API
                 watermark = watermark.resize(width=video.w * 0.15)
-            except:
-                # Если не работает, используем Transform
-                from moviepy.video.fx import resize
-                watermark = watermark.fx(resize, width=video.w * 0.15)
+            except Exception as resize_error:
+                logger.warning(f"Resize with width failed: {resize_error}")
+                # Если не работает с шириной, пробуем с масштабом
+                try:
+                    watermark = watermark.resized(scale=0.15)
+                except:
+                    watermark = watermark.resize(scale=0.15)
         
         # Устанавливаем длительность
         watermark = watermark.with_duration(video.duration)
@@ -344,24 +348,40 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
         # Композируем видео
         final = CompositeVideoClip([video, watermark])
         
-        # Сохраняем результат - убираем параметр verbose
+        # Сохраняем результат
         output_path = output_path.with_suffix('.mp4')
         
         # Пробуем разные варианты write_videofile
+        write_success = False
+        
+        # Вариант 1: минимальные параметры
         try:
-            # Вариант без verbose
             final.write_videofile(str(output_path), codec='libx264', audio_codec='aac')
-        except TypeError:
+            write_success = True
+            logger.info("Video saved with codec params")
+        except Exception as e1:
+            logger.warning(f"Write with codec params failed: {e1}")
+            
+            # Вариант 2: без audio_codec
             try:
-                # Вариант с logger=None
-                final.write_videofile(str(output_path), codec='libx264', audio_codec='aac', logger=None)
-            except TypeError:
+                final.write_videofile(str(output_path), codec='libx264')
+                write_success = True
+                logger.info("Video saved with codec only")
+            except Exception as e2:
+                logger.warning(f"Write with codec only failed: {e2}")
+                
+                # Вариант 3: только путь
                 try:
-                    # Вариант только с основными параметрами
                     final.write_videofile(str(output_path))
-                except Exception as e:
-                    logger.error(f"Error writing video: {e}")
+                    write_success = True
+                    logger.info("Video saved with default params")
+                except Exception as e3:
+                    logger.error(f"All write attempts failed: {e3}")
                     return False
+        
+        if not write_success:
+            logger.error("Failed to write video file")
+            return False
         
         # Закрываем клипы
         video.close()
@@ -370,6 +390,7 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
         
         logger.info(f"Video saved to {output_path}")
         return True
+        
     except Exception as e:
         logger.error(f"Error processing video: {e}")
         import traceback
@@ -648,126 +669,6 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
         logger.warning(f"Invalid number format: {text}")
         await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
 
-# async def process_file(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
-#     """Обрабатывает файл: изменяет размер, накладывает водяной знак, отправляет результат"""
-#     try:
-#         file_path = Path(data["file_path"])
-#         output_path = Path(data["output_path"])
-#         watermark_path = BotConfig.WATERMARKS_DIR / watermark["path"]
-        
-#         logger.info(f"Watermark path: {watermark_path}")
-#         logger.info(f"Watermark exists: {watermark_path.exists()}")
-#         logger.info(f"Crop for avatar: {crop_for_avatar}")
-        
-#         if not watermark_path.exists():
-#             error_msg = f"❌ Ошибка: файл водяного знака {watermark['path']} не найден"
-#             logger.error(error_msg)
-#             await bot.send_message(chat_id, error_msg)
-#             return
-        
-#         logger.info(f"Processing file: {file_path}")
-#         logger.info(f"Watermark: {watermark_path}")
-#         logger.info(f"Position: {position['callback_data']}")
-        
-#         await bot.send_action(chat_id, SenderAction.TYPING_ON)
-        
-#         mime_type = data.get("mime_type", "")
-#         success = False
-        
-#         if mime_type.startswith("image/"):
-#             logger.info("Processing image...")
-#             success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar)
-#         elif mime_type.startswith("video/"):
-#             logger.info("Processing video...")
-#             # Для видео пока не поддерживаем кадрирование, просто предупреждаем
-#             if not crop_for_avatar:
-#                 logger.info("Video cropping not supported, processing without cropping")
-#             success = process_video(file_path, output_path, watermark_path, position["callback_data"])
-        
-#         if not success:
-#             await bot.send_message(chat_id, "❌ Во время выполнения операции произошла ошибка")
-#             return
-        
-#         final_output = output_path.with_suffix('.png' if mime_type.startswith('image/') else '.mp4')
-#         logger.info(f"Output file exists: {final_output.exists()}")
-        
-#         if final_output.exists():
-#             # Отправляем файл напрямую, создавая InputMedia из локального файла
-#             try:
-#                 # Создаем InputMedia с путем к файлу
-#                 input_media = InputMedia(str(final_output))
-                
-#                 # Устанавливаем mime_type если нужно
-#                 if hasattr(input_media, 'mime_type'):
-#                     input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
-                
-#                 # Отправляем сообщение с файлом
-#                 crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
-#                 await bot.send_message(
-#                     chat_id=chat_id,
-#                     text=f"🖼️ Ваш файл{crop_text} с водяным знаком готов!",
-#                     attachments=[input_media]
-#                 )
-#                 logger.info("File sent successfully")
-                
-#             except Exception as e:
-#                 logger.error(f"Error sending file directly: {e}")
-                
-#                 # Если не получилось отправить напрямую, пробуем загрузить через API
-#                 logger.info("Trying upload via API...")
-#                 upload_data = await bot.get_upload_url(UploadType.FILE)
-#                 logger.info(f"Upload URL: {upload_data.url}")
-                
-#                 with open(final_output, 'rb') as f:
-#                     file_content = f.read()
-                
-#                 async with aiohttp.ClientSession() as session:
-#                     form_data = aiohttp.FormData()
-#                     form_data.add_field('data', file_content, filename=final_output.name)
-                    
-#                     async with session.post(upload_data.url, data=form_data) as response:
-#                         if response.status == 200:
-#                             result = await response.json()
-#                             logger.info(f"Upload result: {result}")
-                            
-#                             file_id = result.get('fileId') or result.get('id')
-                            
-#                             if file_id:
-#                                 # Создаем InputMedia с file_id
-#                                 input_media = InputMedia(file_id)
-#                                 if hasattr(input_media, 'mime_type'):
-#                                     input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
-                                
-#                                 crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
-#                                 await bot.send_message(
-#                                     chat_id=chat_id,
-#                                     text=f"🖼️ Ваш файл{crop_text} с водяным знаком готов!",
-#                                     attachments=[input_media]
-#                                 )
-#                                 logger.info("File sent successfully via upload")
-#                             else:
-#                                 logger.error(f"No file_id in response: {result}")
-#                                 await bot.send_message(chat_id, "❌ Ошибка: не удалось получить ID файла")
-#                         else:
-#                             response_text = await response.text()
-#                             logger.error(f"Failed to upload file: {response.status}, {response_text}")
-#                             await bot.send_message(chat_id, f"❌ Ошибка загрузки файла: {response.status}")
-        
-#         # Удаляем временные файлы
-#         if file_path.exists():
-#             file_path.unlink()
-#         if final_output.exists():
-#             final_output.unlink()
-        
-#         delete_message_data(data["session_id"])
-        
-#     except Exception as e:
-#         logger.error(f"Error processing file: {e}", exc_info=True)
-#         try:
-#             await bot.send_message(chat_id, f"❌ Ошибка при обработке: {str(e)[:100]}")
-#         except Exception as send_error:
-#             logger.error(f"Error sending error message: {send_error}")
-            
 
 async def process_file(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
     """Обрабатывает файл: изменяет размер, накладывает водяной знак, отправляет результат"""
