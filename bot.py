@@ -53,7 +53,7 @@ class Config:
     
     # Директории
     DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
-    WATERMARKS_DIR = Path(os.getenv("WATERMARKS_DIR", "images"))
+    WATERMARKS_DIR = Path(os.getenv("WATERMARKS_DIR", "watermarks"))
     TEMP_DIR = Path(os.getenv("TEMP_DIR", "temp"))
     
     # Настройки обработки
@@ -587,7 +587,8 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         logger.info(f"Watermark: {watermark_path}")
         logger.info(f"Position: {position['callback_data']}")
         
-        await bot.send_action(chat_id, SenderAction.UPLOAD_PHOTO)
+        # Отправляем действие "печатает" (TYPING_ON)
+        await bot.send_action(chat_id, SenderAction.TYPING_ON)
         
         mime_type = data.get("mime_type", "")
         success = False
