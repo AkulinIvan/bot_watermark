@@ -6,10 +6,12 @@ import json
 import aiohttp
 from pathlib import Path
 from typing import Optional, List, Dict
-from enum import Enum
 from datetime import datetime
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
+
+# Импортируем настройки из params.py
+from params import config
 
 # Загружаем переменные окружения
 load_dotenv()
@@ -46,102 +48,73 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ============= Конфигурация =============
-class Config:
+# ============= Конфигурация из params.py =============
+class BotConfig:
     # Токен бота
-    TOKEN = os.getenv("MAX_BOT_TOKEN", "7557247096:AAFSuv3s-NrHan2v2GKEgjw2kAJBh6rciic")
+    TOKEN = config.bot_token
     
     # Директории
-    DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
-    WATERMARKS_DIR = Path(os.getenv("WATERMARKS_DIR", "watermarks"))
+    DATA_DIR = Path(config.dataDir)
+    WATERMARKS_DIR = Path(config.imageDir)
     TEMP_DIR = Path(os.getenv("TEMP_DIR", "temp"))
     
     # Настройки обработки
-    MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "20"))
-    MAX_IMAGE_SIZE = int(os.getenv("MAX_IMAGE_SIZE", "1920"))
+    MAX_FILE_SIZE_MB = config.max_file_size_mb
+    MAX_IMAGE_SIZE = config.max_image_size
     
     # Настройки квадрата
-    SQUARE = os.getenv("SQUARE", "true").lower() == "true"
-    SQUARE_SIZE = int(os.getenv("SQUARE_SIZE", "1280"))
-    VERTICAL_SQUARE = os.getenv("VERTICAL_SQUARE", "top")
-    HORISONTAL_SQUARE = os.getenv("HORISONTAL_SQUARE", "center")
+    SQUARE = config.square
+    SQUARE_SIZE = config.size["width"]
+    VERTICAL_SQUARE = config.vertical_square
+    HORISONTAL_SQUARE = config.horisontal_square
     
     # Отступы
-    MARGIN_LEFT = int(os.getenv("MARGIN_LEFT", "0"))
-    MARGIN_RIGHT = int(os.getenv("MARGIN_RIGHT", "0"))
-    MARGIN_TOP = int(os.getenv("MARGIN_TOP", "20"))
-    MARGIN_BOTTOM = int(os.getenv("MARGIN_BOTTOM", "20"))
-    MIN_LEFT = int(os.getenv("MIN_LEFT", "0"))
-    MIN_RIGHT = int(os.getenv("MIN_RIGHT", "0"))
-    MIN_TOP = int(os.getenv("MIN_TOP", "0"))
-    MIN_BOTTOM = int(os.getenv("MIN_BOTTOM", "0"))
+    MARGIN_LEFT = config.margin["left"]
+    MARGIN_RIGHT = config.margin["right"]
+    MARGIN_TOP = config.margin["top"]
+    MARGIN_BOTTOM = config.margin["bottom"]
+    MIN_LEFT = config.margin["min_left"]
+    MIN_RIGHT = config.margin["min_right"]
+    MIN_TOP = config.margin["min_top"]
+    MIN_BOTTOM = config.margin["min_bottom"]
     
     # Веб
-    HOSTNAME = os.getenv("HOSTNAME", "kvkwm.a124.ru")
-    WEB_DIR = os.getenv("WEB_DIR", "")
+    HOSTNAME = config.hostname
+    WEB_DIR = config.webDir
     
     # Админы
-    ADMINS = [int(id.strip()) for id in os.getenv("ADMINS", "393327771").split(",") if id.strip()]
+    ADMINS = config.admin
     
-    # Настройки бота
+    # Настройки бота (можно переопределить через env)
     DEFAULT_PARSE_MODE = os.getenv("DEFAULT_PARSE_MODE", "HTML")
     DEFAULT_NOTIFY = os.getenv("DEFAULT_NOTIFY", "true").lower() == "true"
     DEFAULT_DISABLE_LINK_PREVIEW = os.getenv("DEFAULT_DISABLE_LINK_PREVIEW", "false").lower() == "true"
     AUTO_REQUESTS = os.getenv("AUTO_REQUESTS", "true").lower() == "true"
 
 # Создаем необходимые директории
-Config.DATA_DIR.mkdir(exist_ok=True)
-Config.WATERMARKS_DIR.mkdir(exist_ok=True)
-Config.TEMP_DIR.mkdir(exist_ok=True)
+BotConfig.DATA_DIR.mkdir(exist_ok=True)
+BotConfig.WATERMARKS_DIR.mkdir(exist_ok=True)
+BotConfig.TEMP_DIR.mkdir(exist_ok=True)
 
-# ============= Создание тестовых водяных знаков =============
-def create_test_watermarks():
-    """Создает тестовые PNG водяные знаки"""
-    size = (400, 100)
-    
-    # Красный водяной знак
-    img_red = Image.new('RGBA', size, (255, 0, 0, 180))
-    draw = ImageDraw.Draw(img_red)
-    try:
-        font = ImageFont.truetype("arial.ttf", 36)
-    except:
-        font = ImageFont.load_default()
-    draw.text((50, 30), "WATERMARK", fill=(255, 255, 255, 255), font=font)
-    img_red.save(Config.WATERMARKS_DIR / "kvk_red.png")
-    
-    # Белый водяной знак
-    img_white = Image.new('RGBA', size, (255, 255, 255, 180))
-    draw = ImageDraw.Draw(img_white)
-    draw.text((50, 30), "WATERMARK", fill=(0, 0, 0, 255), font=font)
-    img_white.save(Config.WATERMARKS_DIR / "kvk_white.png")
-    
-    logger.info("Test watermarks created")
-
-# Создаем водяные знаки при запуске
-if not (Config.WATERMARKS_DIR / "kvk_red.png").exists():
-    create_test_watermarks()
-
-# ============= Водяные знаки =============
-WATERMARKS = [
-    {
-        "text": "Край высокой культуры (красный)",
-        "path": "kvk_red.png",
-        "callback_data": "GPRM",
+# ============= Загрузка водяных знаков из params.py =============
+WATERMARKS = []
+for wm in config.watermark:
+    wm_entry = {
+        "text": wm["text"],
+        "path": wm["path"],
+        "callback_data": wm["callback_data"],
         "active": True
-    },
-    {
-        "text": "Край высокой культуры (белый)",
-        "path": "kvk_white.png",
-        "callback_data": "KGBM",
-        "active": True
-    },
-]
+    }
+    WATERMARKS.append(wm_entry)
 
-# Позиции водяного знака
-POSITIONS = [
-    {"text": "↖️", "callback_data": "LEFT+UP"},
-    {"text": "↙️", "callback_data": "LEFT+DOWN"},
-]
+# Загрузка позиций из params.py
+POSITIONS = []
+for row in config.inline:
+    for btn in row:
+        POSITIONS.append({
+            "text": btn["text"],
+            "callback_data": btn["callback_data"]
+        })
 
 # Варианты кадрирования для аватара
 CROP_OPTIONS = [
@@ -149,10 +122,40 @@ CROP_OPTIONS = [
     {"text": "❌ Нет, оставить как есть", "callback_data": "crop_no", "crop": False},
 ]
 
+# ============= Создание тестовых водяных знаков =============
+def create_test_watermarks():
+    """Создает тестовые PNG водяные знаки если их нет"""
+    size = (400, 100)
+    
+    # Проверяем и создаем красный водяной знак
+    red_path = BotConfig.WATERMARKS_DIR / "kvk_red.png"
+    if not red_path.exists():
+        img_red = Image.new('RGBA', size, (255, 0, 0, 180))
+        draw = ImageDraw.Draw(img_red)
+        try:
+            font = ImageFont.truetype("arial.ttf", 36)
+        except:
+            font = ImageFont.load_default()
+        draw.text((50, 30), "WATERMARK", fill=(255, 255, 255, 255), font=font)
+        img_red.save(red_path)
+        logger.info(f"Created test watermark: {red_path}")
+    
+    # Проверяем и создаем белый водяной знак
+    white_path = BotConfig.WATERMARKS_DIR / "kvk_white.png"
+    if not white_path.exists():
+        img_white = Image.new('RGBA', size, (255, 255, 255, 180))
+        draw = ImageDraw.Draw(img_white)
+        draw.text((50, 30), "WATERMARK", fill=(0, 0, 0, 255), font=font)
+        img_white.save(white_path)
+        logger.info(f"Created test watermark: {white_path}")
+
+# Создаем водяные знаки при запуске
+create_test_watermarks()
+
 # ============= Вспомогательные функции =============
 def get_chat_dir(chat_id: int) -> Path:
     """Получает директорию для чата"""
-    chat_dir = Config.DATA_DIR / str(chat_id)
+    chat_dir = BotConfig.DATA_DIR / str(chat_id)
     chat_dir.mkdir(exist_ok=True)
     return chat_dir
 
@@ -222,27 +225,27 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
     try:
         with Image.open(input_path).convert("RGBA") as img:
             # Обрезаем до квадрата если нужно
-            if Config.SQUARE and crop_for_avatar:
+            if BotConfig.SQUARE and crop_for_avatar:
                 width, height = img.size
                 if width > height:
                     # Горизонтальное фото - обрезаем по центру или верху
-                    if Config.HORISONTAL_SQUARE == "top":
+                    if BotConfig.HORISONTAL_SQUARE == "top":
                         crop_box = (0, 0, height, height)
                     else:
                         crop_box = ((width - height) // 2, 0, (width + height) // 2, height)
                 else:
                     # Вертикальное фото - обрезаем по верху
-                    if Config.VERTICAL_SQUARE == "top":
+                    if BotConfig.VERTICAL_SQUARE == "top":
                         crop_box = (0, 0, width, width)
                     else:
                         crop_box = (0, (height - width) // 2, width, (height + width) // 2)
                 
                 img = img.crop(crop_box)
-                img = img.resize((Config.SQUARE_SIZE, Config.SQUARE_SIZE), Image.Resampling.LANCZOS)
+                img = img.resize((BotConfig.SQUARE_SIZE, BotConfig.SQUARE_SIZE), Image.Resampling.LANCZOS)
             else:
                 # Если не нужно кадрировать для аватара, просто масштабируем до максимального размера
-                if max(img.size) > Config.MAX_IMAGE_SIZE:
-                    ratio = Config.MAX_IMAGE_SIZE / max(img.size)
+                if max(img.size) > BotConfig.MAX_IMAGE_SIZE:
+                    ratio = BotConfig.MAX_IMAGE_SIZE / max(img.size)
                     new_size = (int(img.size[0] * ratio), int(img.size[1] * ratio))
                     img = img.resize(new_size, Image.Resampling.LANCZOS)
             
@@ -254,24 +257,24 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                 watermark = watermark.resize((wm_width, wm_height), Image.Resampling.LANCZOS)
                 
                 # Вычисляем отступы
-                left = Config.MARGIN_LEFT
-                right = Config.MARGIN_RIGHT
-                top = Config.MARGIN_TOP
-                bottom = Config.MARGIN_BOTTOM
+                left = BotConfig.MARGIN_LEFT
+                right = BotConfig.MARGIN_RIGHT
+                top = BotConfig.MARGIN_TOP
+                bottom = BotConfig.MARGIN_BOTTOM
                 
-                if Config.MARGIN_LEFT > 0:
-                    left = (img.size[0] / 100) * Config.MARGIN_LEFT
-                if Config.MARGIN_RIGHT > 0:
-                    right = (img.size[0] / 100) * Config.MARGIN_RIGHT
-                if Config.MARGIN_TOP > 0:
-                    top = (img.size[1] / 100) * Config.MARGIN_TOP
-                if Config.MARGIN_BOTTOM > 0:
-                    bottom = (img.size[1] / 100) * Config.MARGIN_BOTTOM
+                if BotConfig.MARGIN_LEFT > 0:
+                    left = (img.size[0] / 100) * BotConfig.MARGIN_LEFT
+                if BotConfig.MARGIN_RIGHT > 0:
+                    right = (img.size[0] / 100) * BotConfig.MARGIN_RIGHT
+                if BotConfig.MARGIN_TOP > 0:
+                    top = (img.size[1] / 100) * BotConfig.MARGIN_TOP
+                if BotConfig.MARGIN_BOTTOM > 0:
+                    bottom = (img.size[1] / 100) * BotConfig.MARGIN_BOTTOM
                 
-                left = max(left, Config.MIN_LEFT)
-                right = max(right, Config.MIN_RIGHT)
-                top = max(top, Config.MIN_TOP)
-                bottom = max(bottom, Config.MIN_BOTTOM)
+                left = max(left, BotConfig.MIN_LEFT)
+                right = max(right, BotConfig.MIN_RIGHT)
+                top = max(top, BotConfig.MIN_TOP)
+                bottom = max(bottom, BotConfig.MIN_BOTTOM)
                 
                 # Позиционирование
                 if position == "LEFT+UP":
@@ -304,24 +307,63 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
         return False
     
     try:
+        # Загружаем видео
         video = VideoFileClip(str(input_path))
-        watermark = ImageClip(str(watermark_path)).resize(width=video.w * 0.15).set_duration(video.duration)
         
+        # Загружаем водяной знак
+        watermark = ImageClip(str(watermark_path))
+        
+        # Изменяем размер водяного знака (15% от ширины видео)
+        try:
+            # Пробуем новый API
+            watermark = watermark.resized(width=video.w * 0.15)
+        except AttributeError:
+            try:
+                # Пробуем старый API
+                watermark = watermark.resize(width=video.w * 0.15)
+            except:
+                # Если не работает, используем Transform
+                from moviepy.video.fx import resize
+                watermark = watermark.fx(resize, width=video.w * 0.15)
+        
+        # Устанавливаем длительность
+        watermark = watermark.with_duration(video.duration)
+        
+        # Устанавливаем позицию
         if position == "LEFT+UP":
-            watermark = watermark.set_position((10, 10))
+            watermark = watermark.with_position((10, 10))
         elif position == "RIGHT+UP":
-            watermark = watermark.set_position((video.w - watermark.w - 10, 10))
+            watermark = watermark.with_position((video.w - watermark.w - 10, 10))
         elif position == "LEFT+DOWN":
-            watermark = watermark.set_position((10, video.h - watermark.h - 10))
+            watermark = watermark.with_position((10, video.h - watermark.h - 10))
         elif position == "RIGHT+DOWN":
-            watermark = watermark.set_position((video.w - watermark.w - 10, video.h - watermark.h - 10))
+            watermark = watermark.with_position((video.w - watermark.w - 10, video.h - watermark.h - 10))
         else:
-            watermark = watermark.set_position(('center', 'center'))
+            watermark = watermark.with_position(('center', 'center'))
         
+        # Композируем видео
         final = CompositeVideoClip([video, watermark])
-        output_path = output_path.with_suffix('.mp4')
-        final.write_videofile(str(output_path), codec='libx264', audio_codec='aac', verbose=False)
         
+        # Сохраняем результат - убираем параметр verbose
+        output_path = output_path.with_suffix('.mp4')
+        
+        # Пробуем разные варианты write_videofile
+        try:
+            # Вариант без verbose
+            final.write_videofile(str(output_path), codec='libx264', audio_codec='aac')
+        except TypeError:
+            try:
+                # Вариант с logger=None
+                final.write_videofile(str(output_path), codec='libx264', audio_codec='aac', logger=None)
+            except TypeError:
+                try:
+                    # Вариант только с основными параметрами
+                    final.write_videofile(str(output_path))
+                except Exception as e:
+                    logger.error(f"Error writing video: {e}")
+                    return False
+        
+        # Закрываем клипы
         video.close()
         watermark.close()
         final.close()
@@ -330,17 +372,19 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
         return True
     except Exception as e:
         logger.error(f"Error processing video: {e}")
+        import traceback
+        traceback.print_exc()
         return False
 
 def save_message_data(message_id: str, data: dict):
     """Сохраняет данные сообщения"""
-    file_path = Config.DATA_DIR / message_id
+    file_path = BotConfig.DATA_DIR / message_id
     with open(file_path, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 def load_message_data(message_id: str) -> Optional[dict]:
     """Загружает данные сообщения"""
-    file_path = Config.DATA_DIR / message_id
+    file_path = BotConfig.DATA_DIR / message_id
     if file_path.exists():
         with open(file_path, 'r', encoding='utf-8') as f:
             return json.load(f)
@@ -348,7 +392,7 @@ def load_message_data(message_id: str) -> Optional[dict]:
 
 def delete_message_data(message_id: str):
     """Удаляет данные сообщения"""
-    file_path = Config.DATA_DIR / message_id
+    file_path = BotConfig.DATA_DIR / message_id
     if file_path.exists():
         file_path.unlink()
 
@@ -394,7 +438,7 @@ async def download_file_by_url(url: str) -> Optional[Path]:
             async with session.get(url) as response:
                 if response.status == 200:
                     content = await response.read()
-                    temp_file = Config.TEMP_DIR / f"{uuid.uuid4().hex}"
+                    temp_file = BotConfig.TEMP_DIR / f"{uuid.uuid4().hex}"
                     with open(temp_file, 'wb') as f:
                         f.write(content)
                     return temp_file
@@ -408,11 +452,11 @@ async def download_file_by_url(url: str) -> Optional[Path]:
 
 # ============= Инициализация бота =============
 bot = Bot(
-    token=Config.TOKEN,
+    token=BotConfig.TOKEN,
     parse_mode=ParseMode.HTML,
-    notify=Config.DEFAULT_NOTIFY,
-    disable_link_preview=Config.DEFAULT_DISABLE_LINK_PREVIEW,
-    auto_requests=Config.AUTO_REQUESTS
+    notify=BotConfig.DEFAULT_NOTIFY,
+    disable_link_preview=BotConfig.DEFAULT_DISABLE_LINK_PREVIEW,
+    auto_requests=BotConfig.AUTO_REQUESTS
 )
 dp = Dispatcher()
 
@@ -525,7 +569,7 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
     """Обрабатывает текстовые ответы"""
     logger.info(f"Handling text message: '{text}' from user {user_id}")
     
-    session_files = list(Config.DATA_DIR.glob("*"))
+    session_files = list(BotConfig.DATA_DIR.glob("*"))
     logger.info(f"Searching in {len(session_files)} session files")
     
     active_session = None
@@ -604,19 +648,140 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
         logger.warning(f"Invalid number format: {text}")
         await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
 
+# async def process_file(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
+#     """Обрабатывает файл: изменяет размер, накладывает водяной знак, отправляет результат"""
+#     try:
+#         file_path = Path(data["file_path"])
+#         output_path = Path(data["output_path"])
+#         watermark_path = BotConfig.WATERMARKS_DIR / watermark["path"]
+        
+#         logger.info(f"Watermark path: {watermark_path}")
+#         logger.info(f"Watermark exists: {watermark_path.exists()}")
+#         logger.info(f"Crop for avatar: {crop_for_avatar}")
+        
+#         if not watermark_path.exists():
+#             error_msg = f"❌ Ошибка: файл водяного знака {watermark['path']} не найден"
+#             logger.error(error_msg)
+#             await bot.send_message(chat_id, error_msg)
+#             return
+        
+#         logger.info(f"Processing file: {file_path}")
+#         logger.info(f"Watermark: {watermark_path}")
+#         logger.info(f"Position: {position['callback_data']}")
+        
+#         await bot.send_action(chat_id, SenderAction.TYPING_ON)
+        
+#         mime_type = data.get("mime_type", "")
+#         success = False
+        
+#         if mime_type.startswith("image/"):
+#             logger.info("Processing image...")
+#             success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar)
+#         elif mime_type.startswith("video/"):
+#             logger.info("Processing video...")
+#             # Для видео пока не поддерживаем кадрирование, просто предупреждаем
+#             if not crop_for_avatar:
+#                 logger.info("Video cropping not supported, processing without cropping")
+#             success = process_video(file_path, output_path, watermark_path, position["callback_data"])
+        
+#         if not success:
+#             await bot.send_message(chat_id, "❌ Во время выполнения операции произошла ошибка")
+#             return
+        
+#         final_output = output_path.with_suffix('.png' if mime_type.startswith('image/') else '.mp4')
+#         logger.info(f"Output file exists: {final_output.exists()}")
+        
+#         if final_output.exists():
+#             # Отправляем файл напрямую, создавая InputMedia из локального файла
+#             try:
+#                 # Создаем InputMedia с путем к файлу
+#                 input_media = InputMedia(str(final_output))
+                
+#                 # Устанавливаем mime_type если нужно
+#                 if hasattr(input_media, 'mime_type'):
+#                     input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
+                
+#                 # Отправляем сообщение с файлом
+#                 crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
+#                 await bot.send_message(
+#                     chat_id=chat_id,
+#                     text=f"🖼️ Ваш файл{crop_text} с водяным знаком готов!",
+#                     attachments=[input_media]
+#                 )
+#                 logger.info("File sent successfully")
+                
+#             except Exception as e:
+#                 logger.error(f"Error sending file directly: {e}")
+                
+#                 # Если не получилось отправить напрямую, пробуем загрузить через API
+#                 logger.info("Trying upload via API...")
+#                 upload_data = await bot.get_upload_url(UploadType.FILE)
+#                 logger.info(f"Upload URL: {upload_data.url}")
+                
+#                 with open(final_output, 'rb') as f:
+#                     file_content = f.read()
+                
+#                 async with aiohttp.ClientSession() as session:
+#                     form_data = aiohttp.FormData()
+#                     form_data.add_field('data', file_content, filename=final_output.name)
+                    
+#                     async with session.post(upload_data.url, data=form_data) as response:
+#                         if response.status == 200:
+#                             result = await response.json()
+#                             logger.info(f"Upload result: {result}")
+                            
+#                             file_id = result.get('fileId') or result.get('id')
+                            
+#                             if file_id:
+#                                 # Создаем InputMedia с file_id
+#                                 input_media = InputMedia(file_id)
+#                                 if hasattr(input_media, 'mime_type'):
+#                                     input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
+                                
+#                                 crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
+#                                 await bot.send_message(
+#                                     chat_id=chat_id,
+#                                     text=f"🖼️ Ваш файл{crop_text} с водяным знаком готов!",
+#                                     attachments=[input_media]
+#                                 )
+#                                 logger.info("File sent successfully via upload")
+#                             else:
+#                                 logger.error(f"No file_id in response: {result}")
+#                                 await bot.send_message(chat_id, "❌ Ошибка: не удалось получить ID файла")
+#                         else:
+#                             response_text = await response.text()
+#                             logger.error(f"Failed to upload file: {response.status}, {response_text}")
+#                             await bot.send_message(chat_id, f"❌ Ошибка загрузки файла: {response.status}")
+        
+#         # Удаляем временные файлы
+#         if file_path.exists():
+#             file_path.unlink()
+#         if final_output.exists():
+#             final_output.unlink()
+        
+#         delete_message_data(data["session_id"])
+        
+#     except Exception as e:
+#         logger.error(f"Error processing file: {e}", exc_info=True)
+#         try:
+#             await bot.send_message(chat_id, f"❌ Ошибка при обработке: {str(e)[:100]}")
+#         except Exception as send_error:
+#             logger.error(f"Error sending error message: {send_error}")
+            
+
 async def process_file(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
     """Обрабатывает файл: изменяет размер, накладывает водяной знак, отправляет результат"""
     try:
         file_path = Path(data["file_path"])
         output_path = Path(data["output_path"])
-        watermark_path = Config.WATERMARKS_DIR / watermark["path"]
+        watermark_path = BotConfig.WATERMARKS_DIR / watermark["path"]
         
         logger.info(f"Watermark path: {watermark_path}")
         logger.info(f"Watermark exists: {watermark_path.exists()}")
         logger.info(f"Crop for avatar: {crop_for_avatar}")
         
         if not watermark_path.exists():
-            error_msg = f"❌ Ошибка: файл водяного знака {watermark['path']} не найден"
+            error_msg = "Ошибка: файл водяного знака {} не найден".format(watermark['path'])
             logger.error(error_msg)
             await bot.send_message(chat_id, error_msg)
             return
@@ -641,7 +806,9 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
             success = process_video(file_path, output_path, watermark_path, position["callback_data"])
         
         if not success:
-            await bot.send_message(chat_id, "❌ Во время выполнения операции произошла ошибка")
+            error_msg = "Во время выполнения операции произошла ошибка"
+            logger.error(error_msg)
+            await bot.send_message(chat_id, error_msg)
             return
         
         final_output = output_path.with_suffix('.png' if mime_type.startswith('image/') else '.mp4')
@@ -661,7 +828,7 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
                 crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
                 await bot.send_message(
                     chat_id=chat_id,
-                    text=f"🖼️ Ваш файл{crop_text} с водяным знаком готов!",
+                    text=f"Ваш файл{crop_text} с водяным знаком готов!",
                     attachments=[input_media]
                 )
                 logger.info("File sent successfully")
@@ -671,60 +838,66 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
                 
                 # Если не получилось отправить напрямую, пробуем загрузить через API
                 logger.info("Trying upload via API...")
-                upload_data = await bot.get_upload_url(UploadType.FILE)
-                logger.info(f"Upload URL: {upload_data.url}")
-                
-                with open(final_output, 'rb') as f:
-                    file_content = f.read()
-                
-                async with aiohttp.ClientSession() as session:
-                    form_data = aiohttp.FormData()
-                    form_data.add_field('data', file_content, filename=final_output.name)
+                try:
+                    upload_data = await bot.get_upload_url(UploadType.FILE)
+                    logger.info(f"Upload URL: {upload_data.url}")
                     
-                    async with session.post(upload_data.url, data=form_data) as response:
-                        if response.status == 200:
-                            result = await response.json()
-                            logger.info(f"Upload result: {result}")
-                            
-                            file_id = result.get('fileId') or result.get('id')
-                            
-                            if file_id:
-                                # Создаем InputMedia с file_id
-                                input_media = InputMedia(file_id)
-                                if hasattr(input_media, 'mime_type'):
-                                    input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
+                    with open(final_output, 'rb') as f:
+                        file_content = f.read()
+                    
+                    async with aiohttp.ClientSession() as session:
+                        form_data = aiohttp.FormData()
+                        form_data.add_field('data', file_content, filename=final_output.name)
+                        
+                        async with session.post(upload_data.url, data=form_data) as response:
+                            if response.status == 200:
+                                result = await response.json()
+                                logger.info(f"Upload result: {result}")
                                 
-                                crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
-                                await bot.send_message(
-                                    chat_id=chat_id,
-                                    text=f"🖼️ Ваш файл{crop_text} с водяным знаком готов!",
-                                    attachments=[input_media]
-                                )
-                                logger.info("File sent successfully via upload")
+                                file_id = result.get('fileId') or result.get('id')
+                                
+                                if file_id:
+                                    # Создаем InputMedia с file_id
+                                    input_media = InputMedia(file_id)
+                                    if hasattr(input_media, 'mime_type'):
+                                        input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
+                                    
+                                    crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
+                                    await bot.send_message(
+                                        chat_id=chat_id,
+                                        text=f"Ваш файл{crop_text} с водяным знаком готов!",
+                                        attachments=[input_media]
+                                    )
+                                    logger.info("File sent successfully via upload")
+                                else:
+                                    logger.error(f"No file_id in response: {result}")
+                                    await bot.send_message(chat_id, "Ошибка: не удалось получить ID файла")
                             else:
-                                logger.error(f"No file_id in response: {result}")
-                                await bot.send_message(chat_id, "❌ Ошибка: не удалось получить ID файла")
-                        else:
-                            response_text = await response.text()
-                            logger.error(f"Failed to upload file: {response.status}, {response_text}")
-                            await bot.send_message(chat_id, f"❌ Ошибка загрузки файла: {response.status}")
+                                response_text = await response.text()
+                                logger.error(f"Failed to upload file: {response.status}, {response_text}")
+                                await bot.send_message(chat_id, f"Ошибка загрузки файла: {response.status}")
+                except Exception as upload_error:
+                    logger.error(f"Upload error: {upload_error}")
+                    await bot.send_message(chat_id, "Ошибка при загрузке файла")
         
         # Удаляем временные файлы
-        if file_path.exists():
-            file_path.unlink()
-        if final_output.exists():
-            final_output.unlink()
+        try:
+            if file_path.exists():
+                file_path.unlink()
+            if final_output.exists():
+                final_output.unlink()
+        except Exception as e:
+            logger.error(f"Error deleting temp files: {e}")
         
         delete_message_data(data["session_id"])
         
     except Exception as e:
         logger.error(f"Error processing file: {e}", exc_info=True)
         try:
-            await bot.send_message(chat_id, f"❌ Ошибка при обработке: {str(e)[:100]}")
+            await bot.send_message(chat_id, "Ошибка при обработке файла")
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
-            
-                        
+
             
 # Обработчик команды /start
 @dp.message_created(Command("start"))
@@ -735,10 +908,14 @@ async def start_command(message: Message, context: Context):
         "👋 Здравствуйте! Я бот для наложения водяных знаков.\n\n"
         "📸 Отправьте мне фото или видео, и я наложу на него выбранный вами водяной знак.\n\n"
         "✨ Доступные водяные знаки:\n"
-        "  • Край высокой культуры (красный)\n"
-        "  • Край высокой культуры (белый)\n\n"
-        "💡 Просто отправьте мне фото или видео!"
     )
+    
+    for wm in WATERMARKS:
+        if wm.get("active", True):
+            welcome_text += f"  • {wm['text']}\n"
+    
+    welcome_text += "\n💡 Просто отправьте мне фото или видео!"
+    
     await bot.send_message(chat_id=chat_id, text=welcome_text)
 
 async def main():
@@ -750,7 +927,7 @@ async def main():
         logger.info(f"  • {wm['text']}")
     
     for wm in WATERMARKS:
-        wm_path = Config.WATERMARKS_DIR / wm["path"]
+        wm_path = BotConfig.WATERMARKS_DIR / wm["path"]
         if wm_path.exists():
             logger.info(f"  ✓ {wm['path']} exists")
         else:
@@ -761,7 +938,8 @@ async def main():
     else:
         logger.warning("Video processing: DISABLED")
     
-    logger.info(f"Max file size: {Config.MAX_FILE_SIZE_MB} MB")
+    logger.info(f"Max file size: {BotConfig.MAX_FILE_SIZE_MB} MB")
+    logger.info(f"Crop for avatar: {'Enabled' if BotConfig.SQUARE else 'Disabled'}")
     logger.info("=" * 50)
     
     await dp.start_polling(bot)
