@@ -143,6 +143,12 @@ POSITIONS = [
     {"text": "↙️", "callback_data": "LEFT+DOWN"},
 ]
 
+# Варианты кадрирования для аватара
+CROP_OPTIONS = [
+    {"text": "✅ Да, кадрировать для аватара", "callback_data": "crop_yes", "crop": True},
+    {"text": "❌ Нет, оставить как есть", "callback_data": "crop_no", "crop": False},
+]
+
 # ============= Вспомогательные функции =============
 def get_chat_dir(chat_id: int) -> Path:
     """Получает директорию для чата"""
@@ -193,6 +199,13 @@ def get_position_by_callback(callback_data: str) -> Optional[dict]:
             return pos
     return None
 
+def get_crop_option_by_callback(callback_data: str) -> Optional[dict]:
+    """Получает опцию кадрирования по callback_data"""
+    for opt in CROP_OPTIONS:
+        if opt["callback_data"] == callback_data:
+            return opt
+    return None
+
 def change_filename(filename: str, suffix: str = "_wm") -> str:
     """Изменяет имя файла, добавляя суффикс перед расширением"""
     if not filename:
@@ -204,12 +217,12 @@ def change_filename(filename: str, suffix: str = "_wm") -> str:
     else:
         return f"{filename}{suffix}"
 
-def process_image(input_path: Path, output_path: Path, watermark_path: Path, position: str) -> bool:
+def process_image(input_path: Path, output_path: Path, watermark_path: Path, position: str, crop_for_avatar: bool = True) -> bool:
     """Обрабатывает изображение: изменяет размер, обрезает до квадрата, накладывает водяной знак"""
     try:
         with Image.open(input_path).convert("RGBA") as img:
             # Обрезаем до квадрата если нужно
-            if Config.SQUARE:
+            if Config.SQUARE and crop_for_avatar:
                 width, height = img.size
                 if width > height:
                     # Горизонтальное фото - обрезаем по центру или верху
@@ -227,7 +240,7 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                 img = img.crop(crop_box)
                 img = img.resize((Config.SQUARE_SIZE, Config.SQUARE_SIZE), Image.Resampling.LANCZOS)
             else:
-                # Просто уменьшаем если нужно
+                # Если не нужно кадрировать для аватара, просто масштабируем до максимального размера
                 if max(img.size) > Config.MAX_IMAGE_SIZE:
                     ratio = Config.MAX_IMAGE_SIZE / max(img.size)
                     new_size = (int(img.size[0] * ratio), int(img.size[1] * ratio))
@@ -495,6 +508,19 @@ async def send_position_choice(chat_id: int, session_id: str):
     logger.info(f"Sending position choice to chat {chat_id}")
     await bot.send_message(chat_id=chat_id, text=text)
 
+async def send_crop_choice(chat_id: int, session_id: str):
+    """Отправляет вопрос о кадрировании для аватара"""
+    text = "👤 Требуется ли оптимизировать результат для аватарки?\n\n"
+    text += "Кадрирование сделает фото квадратным, что идеально подходит для аватаров в социальных сетях.\n\n"
+    
+    for i, opt in enumerate(CROP_OPTIONS, 1):
+        text += f"{i}. {opt['text']}\n"
+    
+    text += "\nНапишите номер выбранного варианта:"
+    
+    logger.info(f"Sending crop choice to chat {chat_id}")
+    await bot.send_message(chat_id=chat_id, text=text)
+
 async def handle_text_message(chat_id: int, user_id: int, text: str):
     """Обрабатывает текстовые ответы"""
     logger.info(f"Handling text message: '{text}' from user {user_id}")
@@ -510,7 +536,7 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
                 data = load_message_data(session_file.name)
                 if data and data.get("user_id") == user_id:
                     step = data.get("step")
-                    if step in ["waiting_watermark", "waiting_position"]:
+                    if step in ["waiting_watermark", "waiting_position", "waiting_crop"]:
                         active_session = data
                         logger.info(f"Found active session: {session_file.name} with step={step}")
                         break
@@ -542,27 +568,43 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
             if 1 <= choice <= len(POSITIONS):
                 position = POSITIONS[choice - 1]
                 active_session["position"] = position["callback_data"]
+                active_session["step"] = "waiting_crop"
+                save_message_data(active_session["session_id"], active_session)
+                
+                logger.info(f"Position selected: {position['text']}")
+                await send_crop_choice(chat_id, active_session["session_id"])
+            else:
+                logger.warning(f"Invalid position choice: {choice}")
+                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка (1 или 2).")
+        
+        elif active_session["step"] == "waiting_crop":
+            if 1 <= choice <= len(CROP_OPTIONS):
+                crop_option = CROP_OPTIONS[choice - 1]
+                active_session["crop_for_avatar"] = crop_option["crop"]
                 active_session["step"] = "processing"
                 save_message_data(active_session["session_id"], active_session)
                 
                 watermark = get_watermark_by_callback(active_session["watermark"])
+                position = get_position_by_callback(active_session["position"])
                 
-                logger.info(f"Position selected: {position['text']}")
+                logger.info(f"Crop option selected: {crop_option['text']}")
+                
+                crop_text = "кадрированием для аватара" if crop_option["crop"] else "без кадрирования"
                 await bot.send_message(
                     chat_id=chat_id,
-                    text=f"✅ Выбран водяной знак {watermark['text']} и расположение {position['text']}. Обработка началась..."
+                    text=f"✅ Выбран водяной знак {watermark['text']}, расположение {position['text']} и {crop_text}. Обработка началась..."
                 )
                 
-                asyncio.create_task(process_file(active_session, watermark, position, chat_id))
+                asyncio.create_task(process_file(active_session, watermark, position, crop_option["crop"], chat_id))
             else:
-                logger.warning(f"Invalid position choice: {choice}")
+                logger.warning(f"Invalid crop choice: {choice}")
                 await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка (1 или 2).")
                 
     except ValueError:
         logger.warning(f"Invalid number format: {text}")
         await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
 
-async def process_file(data: dict, watermark: dict, position: dict, chat_id: int):
+async def process_file(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
     """Обрабатывает файл: изменяет размер, накладывает водяной знак, отправляет результат"""
     try:
         file_path = Path(data["file_path"])
@@ -571,6 +613,7 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         
         logger.info(f"Watermark path: {watermark_path}")
         logger.info(f"Watermark exists: {watermark_path.exists()}")
+        logger.info(f"Crop for avatar: {crop_for_avatar}")
         
         if not watermark_path.exists():
             error_msg = f"❌ Ошибка: файл водяного знака {watermark['path']} не найден"
@@ -589,9 +632,12 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         
         if mime_type.startswith("image/"):
             logger.info("Processing image...")
-            success = process_image(file_path, output_path, watermark_path, position["callback_data"])
+            success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar)
         elif mime_type.startswith("video/"):
             logger.info("Processing video...")
+            # Для видео пока не поддерживаем кадрирование, просто предупреждаем
+            if not crop_for_avatar:
+                logger.info("Video cropping not supported, processing without cropping")
             success = process_video(file_path, output_path, watermark_path, position["callback_data"])
         
         if not success:
@@ -612,9 +658,10 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
                     input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
                 
                 # Отправляем сообщение с файлом
+                crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
                 await bot.send_message(
                     chat_id=chat_id,
-                    text="🖼️ Ваш файл с водяным знаком готов!",
+                    text=f"🖼️ Ваш файл{crop_text} с водяным знаком готов!",
                     attachments=[input_media]
                 )
                 logger.info("File sent successfully")
@@ -647,9 +694,10 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
                                 if hasattr(input_media, 'mime_type'):
                                     input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
                                 
+                                crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
                                 await bot.send_message(
                                     chat_id=chat_id,
-                                    text="🖼️ Ваш файл с водяным знаком готов!",
+                                    text=f"🖼️ Ваш файл{crop_text} с водяным знаком готов!",
                                     attachments=[input_media]
                                 )
                                 logger.info("File sent successfully via upload")
