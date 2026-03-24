@@ -371,43 +371,43 @@ bot = Bot(
 )
 dp = Dispatcher()
 
-# ============= Обработчики =============
-
-# Обработчик команды /start
-@dp.message_created(Command("start"))
-async def start_command(message: Message, context: Context):
-    """Обработчик команды /start"""
-    chat_id = get_chat_id(message)
-    welcome_text = (
-        "👋 Здравствуйте! Я бот для наложения водяных знаков.\n\n"
-        "📸 Отправьте мне фото или видео, и я наложу на него выбранный вами водяной знак.\n\n"
-        "✨ Доступные водяные знаки:\n"
-        "  • Край высокой культуры (красный)\n"
-        "  • Край высокой культуры (белый)\n\n"
-        "💡 Просто отправьте мне фото или видео!"
-    )
-    await bot.send_message(chat_id=chat_id, text=welcome_text)
-
-# Обработчик всех сообщений
+# ============= Единый обработчик всех сообщений =============
 @dp.message_created()
-async def handle_message(message: Message, context: Context):
-    """Обработчик всех сообщений"""
+async def handle_all_messages(message: Message, context: Context):
+    """Единый обработчик всех сообщений"""
     chat_id = get_chat_id(message)
     user_id = get_user_id(message)
-    message_id = get_message_id(message)
     
-    logger.info(f"Received message from user {user_id} in chat {chat_id}, message_id: {message_id}")
+    logger.info(f"=== Processing message from user {user_id} in chat {chat_id} ===")
     
-    # Получаем вложения из сообщения
+    # Получаем текст сообщения
+    text = ""
+    if hasattr(message, 'message') and hasattr(message.message, 'body'):
+        if hasattr(message.message.body, 'text'):
+            text = message.message.body.text or ""
+            if text:
+                logger.info(f"Text content: '{text}'")
+    
+    # Получаем вложения
     attachments = get_attachments_from_message(message)
     
-    if not attachments:
-        # Если нет вложений, отправляем подсказку
-        await bot.send_message(
-            chat_id=chat_id,
-            text="📸 Пожалуйста, отправьте мне фото или видео для наложения водяного знака."
-        )
+    # Если есть вложения - обрабатываем как медиа
+    if attachments:
+        logger.info(f"Found {len(attachments)} attachment(s)")
+        await handle_media_message(chat_id, user_id, attachments)
         return
+    
+    # Если есть текст - обрабатываем как текстовый ответ
+    if text and text.strip():
+        logger.info(f"Processing as text message: '{text}'")
+        await handle_text_message(chat_id, user_id, text.strip())
+        return
+    
+    logger.info("No content to process")
+
+async def handle_media_message(chat_id: int, user_id: int, attachments: List[dict]):
+    """Обрабатывает медиа-сообщения"""
+    logger.info(f"Handling media message from user {user_id}")
     
     # Скачиваем файл
     for att in attachments:
@@ -430,22 +430,26 @@ async def handle_message(message: Message, context: Context):
         
         logger.info(f"File saved to: {final_path}")
         
+        # Создаем уникальный ID для сессии
+        session_id = str(uuid.uuid4())
+        
         message_data = {
-            "message_id": message_id,
+            "session_id": session_id,
             "chat_id": chat_id,
             "user_id": user_id,
             "file_path": str(final_path),
             "output_path": str(chat_dir / change_filename(file_name)),
             "mime_type": att['mime_type'],
-            "file_name": file_name
+            "file_name": file_name,
+            "step": "waiting_watermark"
         }
-        save_message_data(message_id, message_data)
+        save_message_data(session_id, message_data)
         
-        # Отправляем клавиатуру выбора водяного знака - просто текстом
-        await send_watermark_choice_simple(chat_id, message_id)
+        # Отправляем выбор водяного знака
+        await send_watermark_choice(chat_id, session_id)
         break
 
-async def send_watermark_choice_simple(chat_id: int, message_id: str):
+async def send_watermark_choice(chat_id: int, session_id: str):
     """Отправляет простой текст с вариантами водяных знаков"""
     text = "🎨 Какой водяной знак наложить?\n\n"
     for i, wm in enumerate(WATERMARKS, 1):
@@ -454,57 +458,10 @@ async def send_watermark_choice_simple(chat_id: int, message_id: str):
     
     text += "\nНапишите номер выбранного варианта:"
     
+    logger.info(f"Sending watermark choice to chat {chat_id}")
     await bot.send_message(chat_id=chat_id, text=text)
 
-# Обработчик для текстовых ответов (выбор водяного знака)
-@dp.message_created()
-async def handle_text_choice(message: Message, context: Context):
-    """Обработчик текстовых ответов для выбора водяного знака"""
-    chat_id = get_chat_id(message)
-    user_id = get_user_id(message)
-    
-    # Проверяем, есть ли у пользователя активная сессия
-    # Ищем файлы пользователя в папке
-    chat_dir = get_chat_dir(user_id)
-    files = list(chat_dir.glob("*.jpg"))
-    if not files:
-        return
-    
-    # Получаем текст сообщения
-    text = message.message.body.text if hasattr(message, 'message') and hasattr(message.message, 'body') else ""
-    
-    if not text or not text.strip():
-        return
-    
-    # Пытаемся получить выбор
-    try:
-        choice = int(text.strip())
-        if 1 <= choice <= len(WATERMARKS):
-            watermark = WATERMARKS[choice - 1]
-            
-            # Ищем последний загруженный файл
-            latest_file = max(files, key=lambda p: p.stat().st_ctime)
-            
-            # Загружаем данные сообщения
-            message_id = latest_file.stem
-            data = load_message_data(message_id)
-            
-            if not data:
-                await bot.send_message(chat_id, "❌ Ошибка: данные не найдены")
-                return
-            
-            # Сохраняем выбранный водяной знак
-            data["watermark"] = watermark["callback_data"]
-            save_message_data(message_id, data)
-            
-            # Отправляем клавиатуру выбора позиции
-            await send_position_choice_simple(chat_id, message_id)
-        else:
-            await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
-    except ValueError:
-        await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
-
-async def send_position_choice_simple(chat_id: int, message_id: str):
+async def send_position_choice(chat_id: int, session_id: str):
     """Отправляет простой текст с вариантами позиций"""
     text = "📍 Где разместить водяной знак?\n\n"
     for i, pos in enumerate(POSITIONS, 1):
@@ -512,62 +469,76 @@ async def send_position_choice_simple(chat_id: int, message_id: str):
     
     text += "\nНапишите номер выбранного варианта:"
     
-    sent_msg = await bot.send_message(chat_id=chat_id, text=text)
-    
-    # Сохраняем ID сообщения
-    data = load_message_data(message_id)
-    if data and sent_msg and hasattr(sent_msg, 'message_id'):
-        data["reply2_id"] = sent_msg.message_id
-        save_message_data(message_id, data)
+    logger.info(f"Sending position choice to chat {chat_id}")
+    await bot.send_message(chat_id=chat_id, text=text)
 
-# Обработчик для выбора позиции
-@dp.message_created()
-async def handle_position_choice(message: Message, context: Context):
-    """Обработчик текстовых ответов для выбора позиции"""
-    chat_id = get_chat_id(message)
-    user_id = get_user_id(message)
+async def handle_text_message(chat_id: int, user_id: int, text: str):
+    """Обрабатывает текстовые ответы"""
+    logger.info(f"Handling text message: '{text}' from user {user_id}")
     
-    # Получаем текст сообщения
-    text = message.message.body.text if hasattr(message, 'message') and hasattr(message.message, 'body') else ""
+    # Ищем активную сессию пользователя
+    session_files = list(Config.DATA_DIR.glob("*"))
+    logger.info(f"Searching in {len(session_files)} session files")
     
-    if not text or not text.strip():
+    active_session = None
+    
+    for session_file in session_files:
+        if session_file.is_file():
+            try:
+                data = load_message_data(session_file.name)
+                if data and data.get("user_id") == user_id:
+                    step = data.get("step")
+                    if step in ["waiting_watermark", "waiting_position"]:
+                        active_session = data
+                        logger.info(f"Found active session: {session_file.name} with step={step}")
+                        break
+            except Exception as e:
+                logger.error(f"Error loading {session_file.name}: {e}")
+    
+    if not active_session:
+        logger.info(f"No active session found for user {user_id}")
         return
     
-    # Ищем активную сессию
-    chat_dir = get_chat_dir(user_id)
-    data_files = list(Config.DATA_DIR.glob("*"))
-    
-    for data_file in data_files:
-        if data_file.is_file():
-            data = load_message_data(data_file.name)
-            if data and data.get("user_id") == user_id and data.get("watermark") and not data.get("position"):
-                try:
-                    choice = int(text.strip())
-                    if 1 <= choice <= len(POSITIONS):
-                        position = POSITIONS[choice - 1]
-                        
-                        # Получаем водяной знак
-                        watermark = get_watermark_by_callback(data["watermark"])
-                        
-                        if watermark:
-                            data["position"] = position["callback_data"]
-                            save_message_data(data_file.name, data)
-                            
-                            # Отправляем сообщение о начале обработки
-                            await bot.send_message(
-                                chat_id=chat_id,
-                                text=f"✅ Выбран водяной знак {watermark['text']} и расположение {position['text']}. Обработка началась..."
-                            )
-                            
-                            # Запускаем обработку
-                            asyncio.create_task(process_file(data, watermark, position, chat_id))
-                            return
-                    else:
-                        await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
-                        return
-                except ValueError:
-                    await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
-                    return
+    try:
+        choice = int(text)
+        logger.info(f"Parsed choice: {choice}")
+        
+        if active_session["step"] == "waiting_watermark":
+            if 1 <= choice <= len(WATERMARKS):
+                watermark = WATERMARKS[choice - 1]
+                active_session["watermark"] = watermark["callback_data"]
+                active_session["step"] = "waiting_position"
+                save_message_data(active_session["session_id"], active_session)
+                
+                logger.info(f"Watermark selected: {watermark['text']}")
+                await send_position_choice(chat_id, active_session["session_id"])
+            else:
+                logger.warning(f"Invalid watermark choice: {choice}")
+                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка (1 или 2).")
+                
+        elif active_session["step"] == "waiting_position":
+            if 1 <= choice <= len(POSITIONS):
+                position = POSITIONS[choice - 1]
+                active_session["position"] = position["callback_data"]
+                active_session["step"] = "processing"
+                save_message_data(active_session["session_id"], active_session)
+                
+                watermark = get_watermark_by_callback(active_session["watermark"])
+                
+                logger.info(f"Position selected: {position['text']}")
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=f"✅ Выбран водяной знак {watermark['text']} и расположение {position['text']}. Обработка началась..."
+                )
+                
+                asyncio.create_task(process_file(active_session, watermark, position, chat_id))
+            else:
+                logger.warning(f"Invalid position choice: {choice}")
+                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка (1 или 2).")
+                
+    except ValueError:
+        logger.warning(f"Invalid number format: {text}")
+        await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
 
 async def process_file(data: dict, watermark: dict, position: dict, chat_id: int):
     """Обрабатывает файл: изменяет размер, накладывает водяной знак, отправляет результат"""
@@ -576,7 +547,6 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         output_path = Path(data["output_path"])
         watermark_path = Config.WATERMARKS_DIR / watermark["path"]
         
-        # Проверяем существование водяного знака
         if not watermark_path.exists():
             await bot.send_message(chat_id, f"❌ Ошибка: файл водяного знака {watermark['path']} не найден")
             return
@@ -585,10 +555,8 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         logger.info(f"Watermark: {watermark_path}")
         logger.info(f"Position: {position['callback_data']}")
         
-        # Отправляем действие "загрузка"
         await bot.send_action(chat_id, SenderAction.UPLOAD_PHOTO)
         
-        # Обрабатываем файл
         mime_type = data.get("mime_type", "")
         success = False
         
@@ -605,9 +573,7 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         
         logger.info(f"Output file: {output_path}")
         
-        # Отправляем результат
         if output_path.exists():
-            # Загружаем файл
             upload_data = await bot.get_upload_url(UploadType.INPUT_MEDIA)
             
             with open(output_path, 'rb') as f:
@@ -629,18 +595,31 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
                             )
                             logger.info("File sent successfully")
         
-        # Удаляем временные файлы
         if file_path.exists():
             file_path.unlink()
         if output_path.exists():
             output_path.unlink()
         
-        # Удаляем данные сообщения
-        delete_message_data(data["message_id"])
+        delete_message_data(data["session_id"])
         
     except Exception as e:
         logger.error(f"Error processing file: {e}")
         await bot.send_message(chat_id, f"❌ Ошибка при обработке: {str(e)[:100]}")
+
+# Обработчик команды /start
+@dp.message_created(Command("start"))
+async def start_command(message: Message, context: Context):
+    """Обработчик команды /start"""
+    chat_id = get_chat_id(message)
+    welcome_text = (
+        "👋 Здравствуйте! Я бот для наложения водяных знаков.\n\n"
+        "📸 Отправьте мне фото или видео, и я наложу на него выбранный вами водяной знак.\n\n"
+        "✨ Доступные водяные знаки:\n"
+        "  • Край высокой культуры (красный)\n"
+        "  • Край высокой культуры (белый)\n\n"
+        "💡 Просто отправьте мне фото или видео!"
+    )
+    await bot.send_message(chat_id=chat_id, text=welcome_text)
 
 async def main():
     """Главная функция"""
@@ -658,7 +637,6 @@ async def main():
     logger.info(f"Max file size: {Config.MAX_FILE_SIZE_MB} MB")
     logger.info("=" * 50)
     
-    # Запускаем бота
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
