@@ -9,7 +9,7 @@ from typing import Optional, List, Dict
 from enum import Enum
 from datetime import datetime
 from dotenv import load_dotenv
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 # Загружаем переменные окружения
 load_dotenv()
@@ -93,6 +93,33 @@ class Config:
 Config.DATA_DIR.mkdir(exist_ok=True)
 Config.WATERMARKS_DIR.mkdir(exist_ok=True)
 Config.TEMP_DIR.mkdir(exist_ok=True)
+
+# ============= Создание тестовых водяных знаков =============
+def create_test_watermarks():
+    """Создает тестовые PNG водяные знаки"""
+    size = (400, 100)
+    
+    # Красный водяной знак
+    img_red = Image.new('RGBA', size, (255, 0, 0, 180))
+    draw = ImageDraw.Draw(img_red)
+    try:
+        font = ImageFont.truetype("arial.ttf", 36)
+    except:
+        font = ImageFont.load_default()
+    draw.text((50, 30), "WATERMARK", fill=(255, 255, 255, 255), font=font)
+    img_red.save(Config.WATERMARKS_DIR / "kvk_red.png")
+    
+    # Белый водяной знак
+    img_white = Image.new('RGBA', size, (255, 255, 255, 180))
+    draw = ImageDraw.Draw(img_white)
+    draw.text((50, 30), "WATERMARK", fill=(0, 0, 0, 255), font=font)
+    img_white.save(Config.WATERMARKS_DIR / "kvk_white.png")
+    
+    logger.info("Test watermarks created")
+
+# Создаем водяные знаки при запуске
+if not (Config.WATERMARKS_DIR / "kvk_red.png").exists():
+    create_test_watermarks()
 
 # ============= Водяные знаки =============
 WATERMARKS = [
@@ -547,8 +574,13 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         output_path = Path(data["output_path"])
         watermark_path = Config.WATERMARKS_DIR / watermark["path"]
         
+        logger.info(f"Watermark path: {watermark_path}")
+        logger.info(f"Watermark exists: {watermark_path.exists()}")
+        
         if not watermark_path.exists():
-            await bot.send_message(chat_id, f"❌ Ошибка: файл водяного знака {watermark['path']} не найден")
+            error_msg = f"❌ Ошибка: файл водяного знака {watermark['path']} не найден"
+            logger.error(error_msg)
+            await bot.send_message(chat_id, error_msg)
             return
         
         logger.info(f"Processing file: {file_path}")
@@ -595,6 +627,7 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
                             )
                             logger.info("File sent successfully")
         
+        # Удаляем временные файлы
         if file_path.exists():
             file_path.unlink()
         if output_path.exists():
@@ -604,7 +637,10 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         
     except Exception as e:
         logger.error(f"Error processing file: {e}")
-        await bot.send_message(chat_id, f"❌ Ошибка при обработке: {str(e)[:100]}")
+        try:
+            await bot.send_message(chat_id, f"❌ Ошибка при обработке: {str(e)[:100]}")
+        except Exception as send_error:
+            logger.error(f"Error sending error message: {send_error}")
 
 # Обработчик команды /start
 @dp.message_created(Command("start"))
@@ -628,6 +664,14 @@ async def main():
     logger.info(f"Watermarks: {len(WATERMARKS)}")
     for wm in WATERMARKS:
         logger.info(f"  • {wm['text']}")
+    
+    # Проверяем наличие водяных знаков
+    for wm in WATERMARKS:
+        wm_path = Config.WATERMARKS_DIR / wm["path"]
+        if wm_path.exists():
+            logger.info(f"  ✓ {wm['path']} exists")
+        else:
+            logger.warning(f"  ✗ {wm['path']} NOT found")
     
     if MOVIEPY_AVAILABLE:
         logger.info("Video processing: ENABLED")
