@@ -235,6 +235,11 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
             
             # Открываем водяной знак
             with Image.open(watermark_path).convert("RGBA") as watermark:
+                # Изменяем размер водяного знака (15% от ширины изображения)
+                wm_width = int(img.size[0] * 0.15)
+                wm_height = int(watermark.size[1] * (wm_width / watermark.size[0]))
+                watermark = watermark.resize((wm_width, wm_height), Image.Resampling.LANCZOS)
+                
                 # Вычисляем отступы
                 left = Config.MARGIN_LEFT
                 right = Config.MARGIN_RIGHT
@@ -270,8 +275,9 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                 # Накладываем водяной знак
                 img.paste(watermark, (int(x), int(y)), watermark)
             
-            # Сохраняем результат
-            img.save(output_path, optimize=True, quality=95)
+            # Сохраняем результат в PNG (поддерживает прозрачность)
+            output_path = output_path.with_suffix('.png')
+            img.save(output_path, format='PNG', optimize=True)
             return True
             
     except Exception as e:
@@ -299,6 +305,7 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
             watermark = watermark.set_position(('center', 'center'))
         
         final = CompositeVideoClip([video, watermark])
+        output_path = output_path.with_suffix('.mp4')
         final.write_videofile(str(output_path), codec='libx264', audio_codec='aac', verbose=False)
         
         video.close()
@@ -604,12 +611,14 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
             await bot.send_message(chat_id, "❌ Во время выполнения операции произошла ошибка")
             return
         
-        logger.info(f"Output file: {output_path}")
+        final_output = output_path.with_suffix('.png' if mime_type.startswith('image/') else '.mp4')
+        logger.info(f"Output file: {final_output}")
         
-        if output_path.exists():
-            upload_data = await bot.get_upload_url(UploadType.INPUT_MEDIA)
+        if final_output.exists():
+            # Загружаем файл
+            upload_data = await bot.get_upload_url(UploadType.IMAGE)
             
-            with open(output_path, 'rb') as f:
+            with open(final_output, 'rb') as f:
                 async with aiohttp.ClientSession() as session:
                     async with session.put(upload_data.url, data=f) as response:
                         if response.status == 200:
@@ -618,7 +627,7 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
                             input_media = InputMedia(
                                 file_id=result.get('fileId', result.get('id')),
                                 mime_type='image/png' if mime_type.startswith('image/') else 'video/mp4',
-                                file_name=change_filename(data["file_name"])
+                                file_name=change_filename(data["file_name"]).replace('.jpg', '.png')
                             )
                             
                             await bot.send_message(
@@ -631,8 +640,8 @@ async def process_file(data: dict, watermark: dict, position: dict, chat_id: int
         # Удаляем временные файлы
         if file_path.exists():
             file_path.unlink()
-        if output_path.exists():
-            output_path.unlink()
+        if final_output.exists():
+            final_output.unlink()
         
         delete_message_data(data["session_id"])
         
