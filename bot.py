@@ -483,43 +483,318 @@ async def handle_all_messages(message: Message, context: Context):
     logger.info("No content to process")
 
 async def handle_media_message(chat_id: int, user_id: int, attachments: List[dict]):
-    """Обрабатывает медиа-сообщения"""
-    logger.info(f"Handling media message from user {user_id}")
+    """Обрабатывает медиа-сообщения с поддержкой нескольких файлов"""
+    logger.info(f"Handling media message from user {user_id}, found {len(attachments)} attachment(s)")
     
-    for att in attachments:
-        if 'url' not in att:
-            continue
+    # Проверяем, является ли это альбомом (несколько вложений в одном сообщении)
+    is_album = len(attachments) > 1
+    
+    if is_album:
+        logger.info(f"Detected album with {len(attachments)} files")
+        
+        # Создаем общую сессию для всех файлов
+        session_id = str(uuid.uuid4())
+        saved_files = []
+        
+        # Обрабатываем все файлы из альбома
+        for idx, att in enumerate(attachments):
+            if 'url' not in att:
+                logger.warning(f"Attachment {idx} has no URL, skipping")
+                continue
             
-        file_path = await download_file_by_url(att['url'])
-        if not file_path:
-            await bot.send_message(chat_id, "❌ Ошибка при загрузке файла")
+            # Скачиваем файл
+            file_path = await download_file_by_url(att['url'])
+            if not file_path:
+                logger.error(f"Failed to download attachment {idx}")
+                await bot.send_message(chat_id, f"❌ Ошибка при загрузке файла {idx + 1}")
+                continue
+            
+            file_name = att.get('file_name', f"image_{uuid.uuid4().hex}.jpg")
+            chat_dir = get_chat_dir(user_id)
+            final_path = chat_dir / file_name
+            file_path.rename(final_path)
+            
+            logger.info(f"File {idx + 1} saved to: {final_path}")
+            
+            # Сохраняем информацию о файле
+            saved_files.append({
+                "file_path": str(final_path),
+                "output_path": str(chat_dir / change_filename(file_name)),
+                "mime_type": att['mime_type'],
+                "file_name": file_name,
+                "original_url": att['url'],
+                "index": idx + 1
+            })
+        
+        if not saved_files:
+            await bot.send_message(chat_id, "❌ Не удалось сохранить ни одного файла")
             return
         
-        file_name = att.get('file_name', f"{uuid.uuid4()}.jpg")
-        output_path = file_path.parent / change_filename(file_name)
-        
-        chat_dir = get_chat_dir(user_id)
-        final_path = chat_dir / file_name
-        file_path.rename(final_path)
-        
-        logger.info(f"File saved to: {final_path}")
-        
-        session_id = str(uuid.uuid4())
-        
-        message_data = {
+        # Сохраняем данные альбома
+        album_data = {
             "session_id": session_id,
             "chat_id": chat_id,
             "user_id": user_id,
-            "file_path": str(final_path),
-            "output_path": str(chat_dir / change_filename(file_name)),
-            "mime_type": att['mime_type'],
-            "file_name": file_name,
+            "is_album": True,
+            "files": saved_files,
+            "total_files": len(saved_files),
             "step": "waiting_watermark"
         }
-        save_message_data(session_id, message_data)
+        save_message_data(session_id, album_data)
         
-        await send_watermark_choice(chat_id, session_id)
-        break
+        # Отправляем запрос на выбор водяного знака для альбома
+        await send_watermark_choice_for_album(chat_id, session_id, len(saved_files))
+        
+    else:
+        # Обработка одиночного файла
+        for att in attachments:
+            if 'url' not in att:
+                continue
+                
+            file_path = await download_file_by_url(att['url'])
+            if not file_path:
+                await bot.send_message(chat_id, "❌ Ошибка при загрузке файла")
+                return
+            
+            file_name = att.get('file_name', f"{uuid.uuid4()}.jpg")
+            output_path = file_path.parent / change_filename(file_name)
+            
+            chat_dir = get_chat_dir(user_id)
+            final_path = chat_dir / file_name
+            file_path.rename(final_path)
+            
+            logger.info(f"File saved to: {final_path}")
+            
+            session_id = str(uuid.uuid4())
+            
+            message_data = {
+                "session_id": session_id,
+                "chat_id": chat_id,
+                "user_id": user_id,
+                "file_path": str(final_path),
+                "output_path": str(chat_dir / change_filename(file_name)),
+                "mime_type": att['mime_type'],
+                "file_name": file_name,
+                "step": "waiting_watermark",
+                "is_album": False
+            }
+            save_message_data(session_id, message_data)
+            
+            await send_watermark_choice(chat_id, session_id)
+            break  # Для одиночного файла берем только первый
+
+async def send_watermark_choice_for_album(chat_id: int, session_id: str, total_files: int):
+    """Отправляет выбор водяного знака для альбома"""
+    text = f"🎨 У вас альбом из {total_files} фотографий!\n\n"
+    text += "Выберите водяной знак, который будет применен ко всем фотографиям:\n\n"
+    
+    for i, wm in enumerate(WATERMARKS, 1):
+        if wm.get("active", True):
+            text += f"{i}. {wm['text']}\n"
+    
+    text += "\nНапишите номер выбранного варианта:"
+    
+    logger.info(f"Sending album watermark choice to chat {chat_id}")
+    await bot.send_message(chat_id=chat_id, text=text)
+
+async def send_position_choice_for_album(chat_id: int, session_id: str):
+    """Отправляет выбор позиции для альбома"""
+    text = "📍 Выберите расположение водяного знака для всех фотографий:\n\n"
+    
+    for i, pos in enumerate(POSITIONS, 1):
+        text += f"{i}. {pos['text']}\n"
+    
+    text += "\nНапишите номер выбранного варианта:"
+    
+    logger.info(f"Sending album position choice to chat {chat_id}")
+    await bot.send_message(chat_id=chat_id, text=text)
+
+async def send_crop_choice_for_album(chat_id: int, session_id: str):
+    """Отправляет вопрос о кадрировании для альбома"""
+    text = "👤 Требуется ли оптимизировать результаты для аватарки?\n\n"
+    text += "Кадрирование сделает все фото квадратными, что идеально подходит для аватаров.\n\n"
+    
+    for i, opt in enumerate(CROP_OPTIONS, 1):
+        text += f"{i}. {opt['text']}\n"
+    
+    text += "\nНапишите номер выбранного варианта:"
+    
+    logger.info(f"Sending album crop choice to chat {chat_id}")
+    await bot.send_message(chat_id=chat_id, text=text)
+
+async def process_album(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
+    """Обрабатывает альбом из нескольких фотографий"""
+    try:
+        files = data.get("files", [])
+        total_files = len(files)
+        
+        logger.info(f"Processing album with {total_files} files")
+        
+        # Показываем, что бот обрабатывает
+        try:
+            await bot.send_action(chat_id, SenderAction.TYPING_ON)
+        except:
+            pass
+        
+        processed_files = []
+        failed_files = []
+        
+        # Обрабатываем каждый файл
+        for i, file_data in enumerate(files, 1):
+            try:
+                file_path = Path(file_data["file_path"])
+                output_path = Path(file_data["output_path"])
+                watermark_path = BotConfig.WATERMARKS_DIR / watermark["path"]
+                mime_type = file_data.get("mime_type", "")
+                
+                logger.info(f"Processing file {i}/{total_files}: {file_path.name}")
+                
+                if not watermark_path.exists():
+                    failed_files.append((i, f"Водяной знак {watermark['path']} не найден"))
+                    continue
+                
+                success = False
+                
+                if mime_type.startswith("image/"):
+                    logger.info(f"Processing image {i}/{total_files}...")
+                    success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar)
+                elif mime_type.startswith("video/"):
+                    logger.info(f"Processing video {i}/{total_files}...")
+                    success = process_video(file_path, output_path, watermark_path, position["callback_data"])
+                else:
+                    failed_files.append((i, f"Неподдерживаемый тип файла: {mime_type}"))
+                    continue
+                
+                if not success:
+                    failed_files.append((i, "Ошибка при обработке файла"))
+                    continue
+                
+                final_output = output_path.with_suffix('.png' if mime_type.startswith('image/') else '.mp4')
+                
+                if final_output.exists():
+                    processed_files.append({
+                        "index": i,
+                        "path": final_output,
+                        "mime_type": mime_type,
+                        "name": file_data.get("file_name", f"file_{i}")
+                    })
+                    logger.info(f"Successfully processed file {i}/{total_files}")
+                else:
+                    failed_files.append((i, "Выходной файл не создан"))
+                    
+            except Exception as e:
+                logger.error(f"Error processing file {i}: {e}")
+                failed_files.append((i, str(e)))
+        
+        # Отправляем результаты
+        await send_album_results(chat_id, processed_files, failed_files, total_files, crop_for_avatar)
+        
+        # Очищаем временные файлы
+        cleanup_album_files(files, processed_files)
+        
+        # Удаляем данные сессии
+        delete_message_data(data["session_id"])
+        
+        logger.info(f"Album processing completed: {len(processed_files)}/{total_files} successful")
+        
+    except Exception as e:
+        logger.error(f"Error processing album: {e}", exc_info=True)
+        try:
+            await bot.send_message(chat_id, "❌ Произошла ошибка при обработке альбома")
+        except Exception as send_error:
+            logger.error(f"Error sending error message: {send_error}")
+            
+                        
+            
+async def send_album_results(chat_id: int, processed_files: List[Dict], failed_files: List[tuple], total_files: int, crop_for_avatar: bool):
+    """Отправляет результаты обработки альбома (версия без финального сообщения)"""
+    
+    # Отправляем успешно обработанные файлы
+    if processed_files:
+        crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
+        
+        # Отправляем информационное сообщение
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=f"✅ Обработано {len(processed_files)} из {total_files} фотографий{crop_text}!\n\nОтправляю результаты..."
+            )
+            await asyncio.sleep(0.5)
+        except Exception as e:
+            logger.error(f"Error sending info message: {e}")
+        
+        # Отправляем файлы по одному
+        for processed_file in processed_files:
+            try:
+                # Создаем InputMedia с путем к файлу
+                input_media = InputMedia(str(processed_file["path"]))
+                
+                # Отправляем файл с текстом
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=f"📸 Фотография {processed_file['index']} из {total_files}",
+                    attachments=[input_media]
+                )
+                
+                logger.info(f"Sent file {processed_file['index']}/{total_files}")
+                await asyncio.sleep(1)  # Задержка между отправками
+                
+            except Exception as e:
+                logger.error(f"Error sending file {processed_file['index']}: {e}")
+                await bot.send_message(
+                    chat_id,
+                    f"❌ Не удалось отправить файл {processed_file['index']}"
+                )
+        
+        # Не отправляем финальное сообщение, чтобы избежать ошибок
+        # Вместо этого отправляем краткое сообщение-суммарий только если были ошибки
+        if failed_files:
+            summary = f"✅ {len(processed_files)}/{total_files} обработано успешно"
+            try:
+                await bot.send_message(chat_id, summary)
+            except Exception as e:
+                logger.error(f"Error sending summary: {e}")
+    
+    # Сообщаем о неудачных файлах
+    if failed_files:
+        failed_text = "❌ Не удалось обработать фотографии:\n"
+        for file_index, error in failed_files:
+            failed_text += f"{file_index}. {error}\n"
+        
+        # Если слишком много ошибок, обрезаем сообщение
+        if len(failed_text) > 4000:
+            failed_text = failed_text[:3500] + "\n... (список обрезан)"
+        
+        try:
+            if failed_text and failed_text.strip():
+                await bot.send_message(chat_id, failed_text)
+        except Exception as e:
+            logger.error(f"Error sending failed files message: {e}")
+
+
+
+
+def cleanup_album_files(files: List[Dict], processed_files: List[Dict]):
+    """Очищает временные файлы после обработки альбома"""
+    # Удаляем исходные файлы
+    for file_data in files:
+        try:
+            file_path = Path(file_data["file_path"])
+            if file_path.exists():
+                file_path.unlink()
+                logger.debug(f"Deleted source file: {file_path}")
+        except Exception as e:
+            logger.error(f"Error deleting source file {file_data.get('file_path')}: {e}")
+    
+    # Удаляем обработанные файлы
+    for processed_file in processed_files:
+        try:
+            if processed_file["path"].exists():
+                processed_file["path"].unlink()
+                logger.debug(f"Deleted output file: {processed_file['path']}")
+        except Exception as e:
+            logger.error(f"Error deleting output file {processed_file['path']}: {e}")
+            
 
 async def send_watermark_choice(chat_id: int, session_id: str):
     """Отправляет простой текст с вариантами водяных знаков"""
@@ -558,13 +833,14 @@ async def send_crop_choice(chat_id: int, session_id: str):
     await bot.send_message(chat_id=chat_id, text=text)
 
 async def handle_text_message(chat_id: int, user_id: int, text: str):
-    """Обрабатывает текстовые ответы"""
+    """Обрабатывает текстовые ответы с поддержкой альбомов"""
     logger.info(f"Handling text message: '{text}' from user {user_id}")
     
     session_files = list(BotConfig.DATA_DIR.glob("*"))
     logger.info(f"Searching in {len(session_files)} session files")
     
     active_session = None
+    is_album = False
     
     for session_file in session_files:
         if session_file.is_file():
@@ -574,7 +850,8 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
                     step = data.get("step")
                     if step in ["waiting_watermark", "waiting_position", "waiting_crop"]:
                         active_session = data
-                        logger.info(f"Found active session: {session_file.name} with step={step}")
+                        is_album = data.get("is_album", False)
+                        logger.info(f"Found active session: {session_file.name} with step={step}, is_album={is_album}")
                         break
             except Exception as e:
                 logger.error(f"Error loading {session_file.name}: {e}")
@@ -595,10 +872,14 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
                 save_message_data(active_session["session_id"], active_session)
                 
                 logger.info(f"Watermark selected: {watermark['text']}")
-                await send_position_choice(chat_id, active_session["session_id"])
+                
+                if is_album:
+                    await send_position_choice_for_album(chat_id, active_session["session_id"])
+                else:
+                    await send_position_choice(chat_id, active_session["session_id"])
             else:
                 logger.warning(f"Invalid watermark choice: {choice}")
-                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка (1 или 2).")
+                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
                 
         elif active_session["step"] == "waiting_position":
             if 1 <= choice <= len(POSITIONS):
@@ -608,10 +889,14 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
                 save_message_data(active_session["session_id"], active_session)
                 
                 logger.info(f"Position selected: {position['text']}")
-                await send_crop_choice(chat_id, active_session["session_id"])
+                
+                if is_album:
+                    await send_crop_choice_for_album(chat_id, active_session["session_id"])
+                else:
+                    await send_crop_choice(chat_id, active_session["session_id"])
             else:
                 logger.warning(f"Invalid position choice: {choice}")
-                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка (1 или 2).")
+                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
         
         elif active_session["step"] == "waiting_crop":
             if 1 <= choice <= len(CROP_OPTIONS):
@@ -626,23 +911,35 @@ async def handle_text_message(chat_id: int, user_id: int, text: str):
                 logger.info(f"Crop option selected: {crop_option['text']}")
                 
                 crop_text = "кадрированием для аватара" if crop_option["crop"] else "без кадрирования"
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text=f"✅ Выбран водяной знак {watermark['text']}, расположение {position['text']} и {crop_text}. Обработка началась..."
-                )
                 
-                asyncio.create_task(process_file(active_session, watermark, position, crop_option["crop"], chat_id))
+                if is_album:
+                    total_files = active_session.get("total_files", 0)
+                    await bot.send_message(
+                        chat_id=chat_id,
+                        text=f"✅ Выбрано для {total_files} фотографий:\n"
+                             f"Водяной знак: {watermark['text']}\n"
+                             f"Расположение: {position['text']}\n"
+                             f"Кадрирование: {crop_text}\n\n"
+                             f"⏳ Начинаю обработку..."
+                    )
+                    asyncio.create_task(process_album(active_session, watermark, position, crop_option["crop"], chat_id))
+                else:
+                    await bot.send_message(
+                        chat_id=chat_id,
+                        text=f"✅ Выбран водяной знак {watermark['text']}, расположение {position['text']} и {crop_text}. Обработка началась..."
+                    )
+                    asyncio.create_task(process_file(active_session, watermark, position, crop_option["crop"], chat_id))
             else:
                 logger.warning(f"Invalid crop choice: {choice}")
-                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка (1 или 2).")
+                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
                 
     except ValueError:
         logger.warning(f"Invalid number format: {text}")
         await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
-
+        
 
 async def process_file(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
-    """Обрабатывает файл: изменяет размер, накладывает водяной знак, отправляет результат"""
+    """Обрабатывает одиночный файл"""
     try:
         file_path = Path(data["file_path"])
         output_path = Path(data["output_path"])
@@ -653,16 +950,17 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
         logger.info(f"Crop for avatar: {crop_for_avatar}")
         
         if not watermark_path.exists():
-            error_msg = "Ошибка: файл водяного знака {} не найден".format(watermark['path'])
+            error_msg = f"Ошибка: файл водяного знака {watermark['path']} не найден"
             logger.error(error_msg)
             await bot.send_message(chat_id, error_msg)
             return
         
         logger.info(f"Processing file: {file_path}")
-        logger.info(f"Watermark: {watermark_path}")
-        logger.info(f"Position: {position['callback_data']}")
         
-        await bot.send_action(chat_id, SenderAction.TYPING_ON)
+        try:
+            await bot.send_action(chat_id, SenderAction.TYPING_ON)
+        except:
+            pass
         
         mime_type = data.get("mime_type", "")
         success = False
@@ -672,9 +970,6 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
             success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar)
         elif mime_type.startswith("video/"):
             logger.info("Processing video...")
-            # Для видео пока не поддерживаем кадрирование, просто предупреждаем
-            if not crop_for_avatar:
-                logger.info("Video cropping not supported, processing without cropping")
             success = process_video(file_path, output_path, watermark_path, position["callback_data"])
         
         if not success:
@@ -687,70 +982,18 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
         logger.info(f"Output file exists: {final_output.exists()}")
         
         if final_output.exists():
-            # Отправляем файл напрямую, создавая InputMedia из локального файла
-            try:
-                # Создаем InputMedia с путем к файлу
-                input_media = InputMedia(str(final_output))
-                
-                # Устанавливаем mime_type если нужно
-                if hasattr(input_media, 'mime_type'):
-                    input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
-                
-                # Отправляем сообщение с файлом
-                crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text=f"Ваш файл{crop_text} с водяным знаком готов!",
-                    attachments=[input_media]
-                )
-                logger.info("File sent successfully")
-                
-            except Exception as e:
-                logger.error(f"Error sending file directly: {e}")
-                
-                # Если не получилось отправить напрямую, пробуем загрузить через API
-                logger.info("Trying upload via API...")
-                try:
-                    upload_data = await bot.get_upload_url(UploadType.FILE)
-                    logger.info(f"Upload URL: {upload_data.url}")
-                    
-                    with open(final_output, 'rb') as f:
-                        file_content = f.read()
-                    
-                    async with aiohttp.ClientSession() as session:
-                        form_data = aiohttp.FormData()
-                        form_data.add_field('data', file_content, filename=final_output.name)
-                        
-                        async with session.post(upload_data.url, data=form_data) as response:
-                            if response.status == 200:
-                                result = await response.json()
-                                logger.info(f"Upload result: {result}")
-                                
-                                file_id = result.get('fileId') or result.get('id')
-                                
-                                if file_id:
-                                    # Создаем InputMedia с file_id
-                                    input_media = InputMedia(file_id)
-                                    if hasattr(input_media, 'mime_type'):
-                                        input_media.mime_type = 'image/png' if mime_type.startswith('image/') else 'video/mp4'
-                                    
-                                    crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
-                                    await bot.send_message(
-                                        chat_id=chat_id,
-                                        text=f"Ваш файл{crop_text} с водяным знаком готов!",
-                                        attachments=[input_media]
-                                    )
-                                    logger.info("File sent successfully via upload")
-                                else:
-                                    logger.error(f"No file_id in response: {result}")
-                                    await bot.send_message(chat_id, "Ошибка: не удалось получить ID файла")
-                            else:
-                                response_text = await response.text()
-                                logger.error(f"Failed to upload file: {response.status}, {response_text}")
-                                await bot.send_message(chat_id, f"Ошибка загрузки файла: {response.status}")
-                except Exception as upload_error:
-                    logger.error(f"Upload error: {upload_error}")
-                    await bot.send_message(chat_id, "Ошибка при загрузке файла")
+            crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
+            
+            # Создаем InputMedia
+            input_media = InputMedia(str(final_output))
+            
+            # Отправляем файл с текстом (текст обязателен!)
+            await bot.send_message(
+                chat_id=chat_id,
+                text=f"Ваш файл{crop_text} с водяным знаком готов!",
+                attachments=[input_media]
+            )
+            logger.info("File sent successfully")
         
         # Удаляем временные файлы
         try:
@@ -766,10 +1009,19 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
     except Exception as e:
         logger.error(f"Error processing file: {e}", exc_info=True)
         try:
-            await bot.send_message(chat_id, "Ошибка при обработке файла")
+            await bot.send_message(chat_id, "❌ Ошибка при обработке файла")
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
-
+            
+            
+            
+# Функция для отправки обычных текстовых сообщений с обработкой ошибок
+async def safe_send_message(chat_id: int, text: str):
+    """Безопасная отправка сообщения с обработкой ошибок"""
+    try:
+        await bot.send_message(chat_id=chat_id, text=text)
+    except Exception as e:
+        logger.error(f"Error sending message: {e}")
             
 # Обработчик команды /start
 @dp.message_created(Command("start"))
@@ -823,3 +1075,5 @@ if __name__ == "__main__":
         logger.info("\nBot stopped by user")
     except Exception as e:
         logger.error(f"Bot stopped with error: {e}")
+        
+
