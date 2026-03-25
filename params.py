@@ -32,29 +32,24 @@ class Parameters:
             {
                 "text": '↖️ Левый верхний',
                 "callback_data": "LEFT+UP"
-            },
-            {
-                "text": '↗️ Правый верхний',
-                "callback_data": "RIGHT+UP"
             }
         ],
         [
             {
                 "text": '↙️ Левый нижний',
                 "callback_data": "LEFT+DOWN"
-            },
-            {
-                "text": '↘️ Правый нижний',
-                "callback_data": "RIGHT+DOWN"
             }
         ],
-        [
-            {
-                "text": '🎯 Центр',
-                "callback_data": "CENTER"
-            }
-        ]
+        
     ]
+    
+    # Размеры водяного знака (% от ширины изображения)
+    watermark_size = {
+        "default": 15,      # Размер по умолчанию (в процентах)
+        "min": 5,           # Минимальный размер
+        "max": 30,          # Максимальный размер
+        "step": 5           # Шаг изменения
+    }
     
     # Хостнейм для веб-хуков
     hostname = "kvkwm.a124.ru"

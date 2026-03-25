@@ -31,7 +31,6 @@ from maxapi import Bot, Dispatcher
 from maxapi.context.context import MemoryContext as Context
 from maxapi.types import Message, InputMedia
 from maxapi.enums.sender_action import SenderAction
-from maxapi.enums.upload_type import UploadType
 from maxapi.enums.parse_mode import ParseMode
 from maxapi.filters.command import Command
 
@@ -449,37 +448,55 @@ async def download_file_by_url(url: str) -> Optional[Path]:
         logger.error(f"Download error: {e}")
         return None
 
-def build_watermark_keyboard() -> InlineKeyboardBuilder:
-    """Создает клавиатуру с водяными знаками"""
-    builder = InlineKeyboardBuilder()
+async def send_watermark_choice(chat_id: int, session_id: str):
+    """Отправляет выбор водяного знака с кнопками (каждая на новой строке)"""
+    from maxapi.enums.attachment import AttachmentType
+    from maxapi.types.attachments import Attachment
     
-    # Создаем кнопки водяных знаков
+    text = "🎨 Какой водяной знак наложить?"
+    
+    # Создаем структуру кнопок вручную
+    # Каждая кнопка в отдельном ряду
+    buttons = []
+    
+    # Добавляем каждый водяной знак в отдельный ряд
     for wm in WATERMARKS:
         if wm.get("active", True):
-            builder.add({
-                "type": "callback",
-                "text": wm["text"],
-                "callback_data": wm["callback_data"],
-                "payload": wm["callback_data"]
-            })
+            buttons.append([
+                {
+                    "type": "callback",
+                    "text": wm["text"],
+                    "callback_data": wm["callback_data"],
+                    "payload": wm["callback_data"]
+                }
+            ])
     
-    # Добавляем кнопку отмены
-    builder.add({
-        "type": "callback",
-        "text": CANCEL_BUTTON["text"],
-        "callback_data": CANCEL_BUTTON["callback_data"]
-    })
+    # Добавляем кнопку отмены в отдельный ряд
+    buttons.append([
+        {
+            "type": "callback",
+            "text": CANCEL_BUTTON["text"],
+            "callback_data": CANCEL_BUTTON["callback_data"],
+            "payload": CANCEL_BUTTON["callback_data"]
+        }
+    ])
     
-    # Перераспределяем кнопки: первые две в ряд, остальные по одной
-    # Но если кнопок 3, то: 2 + 1
-    if len(WATERMARKS) >= 2:
-        builder.adjust(2, *[1] * (len(WATERMARKS) - 1 + 1))  # +1 для кнопки отмены
-    else:
-        builder.adjust(1)
+    logger.info(f"Buttons structure: {buttons}")
     
-    logger.info(f"Built watermark keyboard with {len(WATERMARKS) + 1} buttons")
-    return builder
-
+    # Создаем Attachment с правильной структурой
+    keyboard_attachment = Attachment(
+        type=AttachmentType.INLINE_KEYBOARD,
+        payload={"buttons": buttons}
+    )
+    
+    # Отправляем
+    await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        attachments=[keyboard_attachment]
+    )
+    
+    
 def build_position_keyboard() -> InlineKeyboardBuilder:
     """Создает клавиатуру с позициями"""
     builder = InlineKeyboardBuilder()
@@ -726,35 +743,7 @@ async def handle_callback(callback_query, context: Context):
             asyncio.create_task(process_file(active_session, watermark, position, crop_option["crop"], chat_id))
         return
 
-# ============= Единый обработчик всех сообщений =============
-@dp.message_created()
-async def handle_all_messages(message: Message, context: Context):
-    """Единый обработчик всех сообщений"""
-    chat_id = get_chat_id(message)
-    user_id = get_user_id(message)
-    
-    logger.info(f"=== Processing message from user {user_id} in chat {chat_id} ===")
-    
-    text = ""
-    if hasattr(message, 'message') and hasattr(message.message, 'body'):
-        if hasattr(message.message.body, 'text'):
-            text = message.message.body.text or ""
-            if text:
-                logger.info(f"Text content: '{text}'")
-    
-    attachments = get_attachments_from_message(message)
-    
-    if attachments:
-        logger.info(f"Found {len(attachments)} attachment(s)")
-        await handle_media_message(chat_id, user_id, attachments)
-        return
-    
-    if text and text.strip():
-        # Игнорируем текстовые сообщения (кнопки обрабатываются в callback)
-        logger.info(f"Ignoring text message: '{text}'")
-        return
-    
-    logger.info("No content to process")
+
 
 async def handle_media_message(chat_id: int, user_id: int, attachments: List[dict]):
     """Обрабатывает медиа-сообщения с поддержкой нескольких файлов"""
@@ -1062,7 +1051,7 @@ async def send_watermark_choice_for_album(chat_id: int, session_id: str, total_f
     # Настраиваем расположение
     total_buttons = len(WATERMARKS) + 1
     if total_buttons >= 2:
-        sizes = [2]
+        sizes = [1]
         remaining = total_buttons - 2
         if remaining > 0:
             sizes.extend([1] * remaining)
@@ -1111,7 +1100,7 @@ async def send_watermark_choice(chat_id: int, session_id: str):
     # Настраиваем расположение
     total_buttons = len(WATERMARKS) + 1
     if total_buttons >= 2:
-        sizes = [2]  # первый ряд с 2 кнопками
+        sizes = [1]  # первый ряд с 2 кнопками
         remaining = total_buttons - 2
         if remaining > 0:
             sizes.extend([1] * remaining)
@@ -1383,11 +1372,59 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
 
-# Обработчик команды /start
+@dp.bot_started()
+async def handle_bot_started(event, context: Context):
+    """Обработчик нажатия кнопки 'Начать' в интерфейсе бота Max"""
+    
+    # Получаем информацию о чате и пользователе из события
+    chat_id = None
+    user_id = None
+    
+    if hasattr(event, 'chat') and event.chat:
+        chat_id = event.chat.chat_id if hasattr(event.chat, 'chat_id') else getattr(event.chat, 'id', None)
+    
+    if hasattr(event, 'user') and event.user:
+        user_id = event.user.user_id if hasattr(event.user, 'user_id') else getattr(event.user, 'id', None)
+    
+    # Если не удалось получить из event, пробуем из context
+    if not chat_id and hasattr(context, 'chat_id'):
+        chat_id = context.chat_id
+    if not user_id and hasattr(context, 'user_id'):
+        user_id = context.user_id
+    
+    logger.info(f"Bot started button clicked - user: {user_id}, chat: {chat_id}")
+    
+    welcome_text = (
+        "👋 Здравствуйте! Я бот для наложения водяных знаков.\n\n"
+        "📸 Отправьте мне фото или видео, и я наложу на него выбранный вами водяной знак.\n\n"
+        "✨ Доступные водяные знаки:\n"
+    )
+    
+    # Добавляем список доступных водяных знаков
+    for wm in WATERMARKS:
+        if wm.get("active", True):
+            welcome_text += f"  • {wm['text']}\n"
+    
+    welcome_text += "\n💡 Просто отправьте мне фото или видео!"
+    
+    try:
+        if chat_id:
+            await bot.send_message(chat_id=chat_id, text=welcome_text)
+            logger.info(f"Welcome message sent to chat {chat_id}")
+        else:
+            logger.error("Cannot send welcome message: chat_id is None")
+    except Exception as e:
+        logger.error(f"Error sending welcome message: {e}")
+
+# Обработчик команды /start (для текстового ввода, если пользователь введет команду вручную)
 @dp.message_created(Command("start"))
 async def start_command(message: Message, context: Context):
-    """Обработчик команды /start"""
+    """Обработчик текстовой команды /start"""
     chat_id = get_chat_id(message)
+    user_id = get_user_id(message)
+    
+    logger.info(f"Start command from user {user_id} in chat {chat_id}")
+    
     welcome_text = (
         "👋 Здравствуйте! Я бот для наложения водяных знаков.\n\n"
         "📸 Отправьте мне фото или видео, и я наложу на него выбранный вами водяной знак.\n\n"
@@ -1400,8 +1437,52 @@ async def start_command(message: Message, context: Context):
     
     welcome_text += "\n💡 Просто отправьте мне фото или видео!"
     
-    await bot.send_message(chat_id=chat_id, text=welcome_text)
-
+    try:
+        await bot.send_message(chat_id=chat_id, text=welcome_text)
+        logger.info(f"Welcome message sent to {chat_id}")
+    except Exception as e:
+        logger.error(f"Error sending welcome message: {e}")
+        
+@dp.message_created()
+async def handle_all_messages(message: Message, context: Context):
+    """Единый обработчик всех сообщений"""
+    chat_id = get_chat_id(message)
+    user_id = get_user_id(message)
+    
+    logger.info(f"=== Processing message from user {user_id} in chat {chat_id} ===")
+    
+    text = ""
+    if hasattr(message, 'message') and hasattr(message.message, 'body'):
+        if hasattr(message.message.body, 'text'):
+            text = message.message.body.text or ""
+            if text:
+                logger.info(f"Text content: '{text}'")
+    
+    # Получаем вложения
+    attachments = get_attachments_from_message(message)
+    
+    if attachments:
+        logger.info(f"Found {len(attachments)} attachment(s)")
+        await handle_media_message(chat_id, user_id, attachments)
+        return
+    
+    if text and text.strip():
+        # Проверяем, не является ли текст командой (на случай, если фильтр не сработал)
+        if text.startswith('/'):
+            logger.info(f"Ignoring command: '{text}' (should be handled by command handler)")
+            return
+        
+        # Игнорируем обычные текстовые сообщения
+        logger.info(f"Ignoring text message: '{text}'")
+        # Опционально: отправляем подсказку
+        await bot.send_message(
+            chat_id=chat_id,
+            text="📸 Отправьте мне фото или видео для наложения водяного знака.\n\nИли нажмите /start для справки."
+        )
+        return
+    
+    logger.info("No content to process")
+        
 async def main():
     """Главная функция"""
     logger.info("=" * 50)
