@@ -6,12 +6,14 @@ import json
 import aiohttp
 from pathlib import Path
 from typing import Optional, List, Dict
-from datetime import datetime
 from dotenv import load_dotenv
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
 # Импортируем настройки из params.py
 from params import config
+
+# Импортируем InlineKeyboardBuilder
+from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
 
 # Загружаем переменные окружения
 load_dotenv()
@@ -121,6 +123,11 @@ CROP_OPTIONS = [
     {"text": "❌ Нет, оставить как есть", "callback_data": "crop_no", "crop": False},
 ]
 
+# Кнопки для отмены
+CANCEL_BUTTON = {"text": "❌ Отменить", "callback_data": "cancel"}
+
+# Кнопки для повторной обработки
+REPROCESS_BUTTON = {"text": "🔄 Обработать другое фото", "callback_data": "reprocess"}
 
 
 # ============= Вспомогательные функции =============
@@ -442,6 +449,112 @@ async def download_file_by_url(url: str) -> Optional[Path]:
         logger.error(f"Download error: {e}")
         return None
 
+def build_watermark_keyboard() -> InlineKeyboardBuilder:
+    """Создает клавиатуру с водяными знаками"""
+    builder = InlineKeyboardBuilder()
+    
+    # Создаем кнопки водяных знаков
+    for wm in WATERMARKS:
+        if wm.get("active", True):
+            builder.add({
+                "type": "callback",
+                "text": wm["text"],
+                "callback_data": wm["callback_data"],
+                "payload": wm["callback_data"]
+            })
+    
+    # Добавляем кнопку отмены
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"]
+    })
+    
+    # Перераспределяем кнопки: первые две в ряд, остальные по одной
+    # Но если кнопок 3, то: 2 + 1
+    if len(WATERMARKS) >= 2:
+        builder.adjust(2, *[1] * (len(WATERMARKS) - 1 + 1))  # +1 для кнопки отмены
+    else:
+        builder.adjust(1)
+    
+    logger.info(f"Built watermark keyboard with {len(WATERMARKS) + 1} buttons")
+    return builder
+
+def build_position_keyboard() -> InlineKeyboardBuilder:
+    """Создает клавиатуру с позициями"""
+    builder = InlineKeyboardBuilder()
+    
+    # Создаем кнопки позиций
+    for pos in POSITIONS:
+        builder.add({
+            "type": "callback",
+            "text": pos["text"],
+            "callback_data": pos["callback_data"],
+            "payload": pos["callback_data"]
+        })
+    
+    # Добавляем кнопку отмены
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"],
+        "payload": CANCEL_BUTTON["callback_data"]
+    })
+    
+    # Перераспределяем кнопки: по 2 в ряд
+    if len(POSITIONS) >= 2:
+        builder.adjust(2, *[2] * ((len(POSITIONS) + 1) // 2))
+    else:
+        builder.adjust(1)
+    
+    logger.info(f"Built position keyboard with {len(POSITIONS) + 1} buttons")
+    return builder
+
+
+def build_crop_keyboard() -> InlineKeyboardBuilder:
+    """Создает клавиатуру с опциями кадрирования"""
+    builder = InlineKeyboardBuilder()
+    
+    # Создаем кнопки кадрирования
+    for opt in CROP_OPTIONS:
+        builder.add({
+            "type": "callback",
+            "text": opt["text"],
+            "callback_data": opt["callback_data"],
+            "payload": opt["callback_data"]
+        })
+    
+    # Добавляем кнопку отмены
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"],
+        "payload": CANCEL_BUTTON["callback_data"]
+    })
+    
+    # Каждую кнопку в отдельный ряд
+    builder.adjust(1, 1, 1)
+    
+    logger.info(f"Built crop keyboard with {len(CROP_OPTIONS) + 1} buttons")
+    return builder
+
+def build_reprocess_keyboard() -> InlineKeyboardBuilder:
+    """Создает клавиатуру для повторной обработки"""
+    builder = InlineKeyboardBuilder()
+    
+    builder.add({
+        "type": "callback",
+        "text": REPROCESS_BUTTON["text"],
+        "callback_data": REPROCESS_BUTTON["callback_data"],
+        "payload": REPROCESS_BUTTON["callback_data"]  
+    })
+    
+    builder.adjust(1)
+    
+    logger.info("Built reprocess keyboard with 1 button")
+    return builder
+
+
 # ============= Инициализация бота =============
 bot = Bot(
     token=BotConfig.TOKEN,
@@ -451,6 +564,167 @@ bot = Bot(
     auto_requests=BotConfig.AUTO_REQUESTS
 )
 dp = Dispatcher()
+
+# ============= Обработчик callback запросов =============
+@dp.message_callback()
+async def handle_callback(callback_query, context: Context):
+    """Обрабатывает нажатия на инлайн-кнопки"""
+    # Получаем данные из callback_query
+    if hasattr(callback_query, 'callback') and hasattr(callback_query.callback, 'payload'):
+        callback_data = callback_query.callback.payload
+    elif hasattr(callback_query, 'data'):
+        callback_data = callback_query.data
+    else:
+        callback_data = callback_query
+    
+    # Получаем информацию о сообщении и пользователе
+    if hasattr(callback_query, 'message') and hasattr(callback_query.message, 'chat'):
+        chat_id = callback_query.message.chat.id
+        user_id = callback_query.from_user.id
+    else:
+        chat_id = context.chat_id if hasattr(context, 'chat_id') else None
+        user_id = context.user_id if hasattr(context, 'user_id') else None
+    
+    if not chat_id or not user_id:
+        logger.error(f"Cannot get chat_id or user_id from callback: {callback_query}")
+        return
+    
+    logger.info(f"Callback from user {user_id}: {callback_data}")
+    
+    # Обработка отмены
+    if callback_data == "cancel":
+        # Ищем активную сессию
+        session_files = list(BotConfig.DATA_DIR.glob("*"))
+        for session_file in session_files:
+            if session_file.is_file():
+                try:
+                    data = load_message_data(session_file.name)
+                    if data and data.get("user_id") == user_id:
+                        # Удаляем данные сессии
+                        delete_message_data(session_file.name)
+                        # Удаляем временные файлы
+                        if "file_path" in data:
+                            try:
+                                Path(data["file_path"]).unlink(missing_ok=True)
+                            except:
+                                pass
+                        if "output_path" in data:
+                            try:
+                                Path(data["output_path"]).unlink(missing_ok=True)
+                            except:
+                                pass
+                        if "files" in data:
+                            for file_data in data["files"]:
+                                try:
+                                    Path(file_data["file_path"]).unlink(missing_ok=True)
+                                except:
+                                    pass
+                        break
+                except Exception as e:
+                    logger.error(f"Error loading session: {e}")
+        
+        await bot.send_message(
+            chat_id=chat_id,
+            text="❌ Операция отменена. Вы можете отправить новый файл."
+        )
+        return
+    
+    # Обработка повторной обработки
+    if callback_data == "reprocess":
+        await bot.send_message(
+            chat_id=chat_id,
+            text="📸 Отправьте новое фото или видео для обработки."
+        )
+        return
+    
+    # Поиск активной сессии
+    active_session = None
+    is_album = False
+    
+    session_files = list(BotConfig.DATA_DIR.glob("*"))
+    for session_file in session_files:
+        if session_file.is_file():
+            try:
+                data = load_message_data(session_file.name)
+                if data and data.get("user_id") == user_id:
+                    step = data.get("step")
+                    if step in ["waiting_watermark", "waiting_position", "waiting_crop"]:
+                        active_session = data
+                        is_album = data.get("is_album", False)
+                        logger.info(f"Found active session: {session_file.name} with step={step}")
+                        break
+            except Exception as e:
+                logger.error(f"Error loading {session_file.name}: {e}")
+    
+    if not active_session:
+        await bot.send_message(chat_id, "⚠️ Сессия не найдена. Отправьте файл заново.")
+        return
+    
+    # Обработка выбора водяного знака
+    watermark = get_watermark_by_callback(callback_data)
+    if watermark:
+        active_session["watermark"] = watermark["callback_data"]
+        active_session["step"] = "waiting_position"
+        save_message_data(active_session["session_id"], active_session)
+        
+        logger.info(f"Watermark selected: {watermark['text']}")
+        
+        # Отправляем клавиатуру с позициями
+        if is_album:
+            total_files = active_session.get("total_files", 0)
+            await send_position_choice_for_album(chat_id, active_session["session_id"])
+        else:
+            await send_position_choice(chat_id, active_session["session_id"])
+        return
+    
+    # Обработка выбора позиции
+    position = get_position_by_callback(callback_data)
+    if position:
+        active_session["position"] = position["callback_data"]
+        active_session["step"] = "waiting_crop"
+        save_message_data(active_session["session_id"], active_session)
+        
+        logger.info(f"Position selected: {position['text']}")
+        
+        # Отправляем клавиатуру с опциями кадрирования
+        if is_album:
+            await send_crop_choice_for_album(chat_id, active_session["session_id"])
+        else:
+            await send_crop_choice(chat_id, active_session["session_id"])
+        return
+    
+    # Обработка выбора кадрирования
+    crop_option = get_crop_option_by_callback(callback_data)
+    if crop_option:
+        active_session["crop_for_avatar"] = crop_option["crop"]
+        active_session["step"] = "processing"
+        save_message_data(active_session["session_id"], active_session)
+        
+        watermark = get_watermark_by_callback(active_session["watermark"])
+        position = get_position_by_callback(active_session["position"])
+        
+        logger.info(f"Crop option selected: {crop_option['text']}")
+        
+        crop_text = "кадрированием для аватара" if crop_option["crop"] else "без кадрирования"
+        
+        if is_album:
+            total_files = active_session.get("total_files", 0)
+            await bot.send_message(
+                chat_id=chat_id,
+                text=f"✅ Выбрано для {total_files} фотографий:\n"
+                     f"Водяной знак: {watermark['text']}\n"
+                     f"Расположение: {position['text']}\n"
+                     f"Кадрирование: {crop_text}\n\n"
+                     f"⏳ Начинаю обработку..."
+            )
+            asyncio.create_task(process_album(active_session, watermark, position, crop_option["crop"], chat_id))
+        else:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=f"✅ Выбран водяной знак {watermark['text']}, расположение {position['text']} и {crop_text}.\n\n⏳ Начинаю обработку..."
+            )
+            asyncio.create_task(process_file(active_session, watermark, position, crop_option["crop"], chat_id))
+        return
 
 # ============= Единый обработчик всех сообщений =============
 @dp.message_created()
@@ -476,8 +750,8 @@ async def handle_all_messages(message: Message, context: Context):
         return
     
     if text and text.strip():
-        logger.info(f"Processing as text message: '{text}'")
-        await handle_text_message(chat_id, user_id, text.strip())
+        # Игнорируем текстовые сообщения (кнопки обрабатываются в callback)
+        logger.info(f"Ignoring text message: '{text}'")
         return
     
     logger.info("No content to process")
@@ -542,7 +816,7 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
         }
         save_message_data(session_id, album_data)
         
-        # Отправляем запрос на выбор водяного знака для альбома
+        # Отправляем выбор водяного знака с кнопками
         await send_watermark_choice_for_album(chat_id, session_id, len(saved_files))
         
     else:
@@ -583,44 +857,282 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
             await send_watermark_choice(chat_id, session_id)
             break  # Для одиночного файла берем только первый
 
-async def send_watermark_choice_for_album(chat_id: int, session_id: str, total_files: int):
-    """Отправляет выбор водяного знака для альбома"""
-    text = f"🎨 У вас альбом из {total_files} фотографий!\n\n"
-    text += "Выберите водяной знак, который будет применен ко всем фотографиям:\n\n"
+async def send_position_choice(chat_id: int, session_id: str):
+    """Отправляет выбор позиции с кнопками"""
+    from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
     
-    for i, wm in enumerate(WATERMARKS, 1):
-        if wm.get("active", True):
-            text += f"{i}. {wm['text']}\n"
+    text = "📍 Где разместить водяной знак?"
     
-    text += "\nНапишите номер выбранного варианта:"
+    # Создаем builder
+    builder = InlineKeyboardBuilder()
     
-    logger.info(f"Sending album watermark choice to chat {chat_id}")
-    await bot.send_message(chat_id=chat_id, text=text)
+    # Добавляем кнопки позиций с payload
+    for pos in POSITIONS:
+        builder.add({
+            "type": "callback",
+            "text": pos["text"],
+            "callback_data": pos["callback_data"],
+            "payload": pos["callback_data"]  # Добавляем payload
+        })
+    
+    # Добавляем кнопку отмены с payload
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"],
+        "payload": CANCEL_BUTTON["callback_data"]
+    })
+    
+    # Настраиваем расположение: по 2 кнопки в ряд
+    total_buttons = len(POSITIONS) + 1
+    if total_buttons >= 2:
+        sizes = [2]  # первый ряд с 2 кнопками
+        remaining = total_buttons - 2
+        if remaining > 0:
+            sizes.extend([1] * remaining)
+    else:
+        sizes = [1]
+    
+    builder.adjust(*sizes)
+    
+    # Получаем attachment
+    attachment = builder.as_markup()
+    
+    # Отправляем
+    await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        attachments=[attachment]
+    )
+
+
+async def send_crop_choice(chat_id: int, session_id: str):
+    """Отправляет выбор кадрирования с кнопками"""
+    from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
+    
+    text = "👤 Требуется ли оптимизировать результат для аватарки?\n\nКадрирование сделает фото квадратным, что идеально подходит для аватаров в социальных сетях."
+    
+    # Создаем builder
+    builder = InlineKeyboardBuilder()
+    
+    # Добавляем кнопки кадрирования с payload
+    for opt in CROP_OPTIONS:
+        builder.add({
+            "type": "callback",
+            "text": opt["text"],
+            "callback_data": opt["callback_data"],
+            "payload": opt["callback_data"]  # Добавляем payload
+        })
+    
+    # Добавляем кнопку отмены с payload
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"],
+        "payload": CANCEL_BUTTON["callback_data"]
+    })
+    
+    # Каждую кнопку в отдельный ряд
+    builder.adjust(1, 1, 1)
+    
+    # Получаем attachment
+    attachment = builder.as_markup()
+    
+    # Отправляем
+    await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        attachments=[attachment]
+    )
 
 async def send_position_choice_for_album(chat_id: int, session_id: str):
-    """Отправляет выбор позиции для альбома"""
-    text = "📍 Выберите расположение водяного знака для всех фотографий:\n\n"
+    """Отправляет выбор позиции для альбома с кнопками"""
+    from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
     
-    for i, pos in enumerate(POSITIONS, 1):
-        text += f"{i}. {pos['text']}\n"
+    text = "📍 Выберите расположение водяного знака для всех фотографий:"
     
-    text += "\nНапишите номер выбранного варианта:"
+    # Создаем builder
+    builder = InlineKeyboardBuilder()
     
-    logger.info(f"Sending album position choice to chat {chat_id}")
-    await bot.send_message(chat_id=chat_id, text=text)
-
+    # Добавляем кнопки позиций с payload
+    for pos in POSITIONS:
+        builder.add({
+            "type": "callback",
+            "text": pos["text"],
+            "callback_data": pos["callback_data"],
+            "payload": pos["callback_data"]
+        })
+    
+    # Добавляем кнопку отмены с payload
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"],
+        "payload": CANCEL_BUTTON["callback_data"]
+    })
+    
+    # Настраиваем расположение: по 2 кнопки в ряд
+    total_buttons = len(POSITIONS) + 1
+    if total_buttons >= 2:
+        sizes = [2]
+        remaining = total_buttons - 2
+        if remaining > 0:
+            sizes.extend([1] * remaining)
+    else:
+        sizes = [1]
+    
+    builder.adjust(*sizes)
+    
+    # Получаем attachment
+    attachment = builder.as_markup()
+    
+    # Отправляем
+    await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        attachments=[attachment]
+    )
+    
+    
 async def send_crop_choice_for_album(chat_id: int, session_id: str):
-    """Отправляет вопрос о кадрировании для альбома"""
-    text = "👤 Требуется ли оптимизировать результаты для аватарки?\n\n"
-    text += "Кадрирование сделает все фото квадратными, что идеально подходит для аватаров.\n\n"
+    """Отправляет вопрос о кадрировании для альбома с кнопками"""
+    from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
     
-    for i, opt in enumerate(CROP_OPTIONS, 1):
-        text += f"{i}. {opt['text']}\n"
+    text = "👤 Требуется ли оптимизировать результаты для аватарки?\n\nКадрирование сделает все фото квадратными, что идеально подходит для аватаров."
     
-    text += "\nНапишите номер выбранного варианта:"
+    # Создаем builder
+    builder = InlineKeyboardBuilder()
     
-    logger.info(f"Sending album crop choice to chat {chat_id}")
-    await bot.send_message(chat_id=chat_id, text=text)
+    # Добавляем кнопки кадрирования с payload
+    for opt in CROP_OPTIONS:
+        builder.add({
+            "type": "callback",
+            "text": opt["text"],
+            "callback_data": opt["callback_data"],
+            "payload": opt["callback_data"]
+        })
+    
+    # Добавляем кнопку отмены с payload
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"],
+        "payload": CANCEL_BUTTON["callback_data"]
+    })
+    
+    # Каждую кнопку в отдельный ряд
+    builder.adjust(1, 1, 1)
+    
+    # Получаем attachment
+    attachment = builder.as_markup()
+    
+    # Отправляем
+    await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        attachments=[attachment]
+    )
+    
+async def send_watermark_choice_for_album(chat_id: int, session_id: str, total_files: int):
+    """Отправляет выбор водяного знака для альбома с кнопками"""
+    from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
+    
+    text = f"🎨 У вас альбом из {total_files} фотографий!\n\nВыберите водяной знак, который будет применен ко всем фотографиям:"
+    
+    # Создаем builder
+    builder = InlineKeyboardBuilder()
+    
+    # Добавляем кнопки водяных знаков с payload
+    for wm in WATERMARKS:
+        if wm.get("active", True):
+            builder.add({
+                "type": "callback",
+                "text": wm["text"],
+                "callback_data": wm["callback_data"],
+                "payload": wm["callback_data"]
+            })
+    
+    # Добавляем кнопку отмены с payload
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"],
+        "payload": CANCEL_BUTTON["callback_data"]
+    })
+    
+    # Настраиваем расположение
+    total_buttons = len(WATERMARKS) + 1
+    if total_buttons >= 2:
+        sizes = [2]
+        remaining = total_buttons - 2
+        if remaining > 0:
+            sizes.extend([1] * remaining)
+    else:
+        sizes = [1]
+    
+    builder.adjust(*sizes)
+    
+    # Получаем attachment
+    attachment = builder.as_markup()
+    
+    logger.info(f"Sending album watermark choice to chat {chat_id}")
+    await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        attachments=[attachment]
+    )
+
+async def send_watermark_choice(chat_id: int, session_id: str):
+    """Отправляет выбор водяного знака с кнопками"""
+    from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
+    
+    text = "🎨 Какой водяной знак наложить?"
+    
+    # Создаем builder
+    builder = InlineKeyboardBuilder()
+    
+    # Добавляем кнопки водяных знаков с payload
+    for wm in WATERMARKS:
+        if wm.get("active", True):
+            builder.add({
+                "type": "callback",
+                "text": wm["text"],
+                "callback_data": wm["callback_data"],
+                "payload": wm["callback_data"]  # Добавляем payload
+            })
+    
+    # Добавляем кнопку отмены с payload
+    builder.add({
+        "type": "callback",
+        "text": CANCEL_BUTTON["text"],
+        "callback_data": CANCEL_BUTTON["callback_data"],
+        "payload": CANCEL_BUTTON["callback_data"]  # Добавляем payload
+    })
+    
+    # Настраиваем расположение
+    total_buttons = len(WATERMARKS) + 1
+    if total_buttons >= 2:
+        sizes = [2]  # первый ряд с 2 кнопками
+        remaining = total_buttons - 2
+        if remaining > 0:
+            sizes.extend([1] * remaining)
+    else:
+        sizes = [1]
+    
+    builder.adjust(*sizes)
+    
+    # Получаем attachment
+    attachment = builder.as_markup()
+    
+    # Логируем для отладки
+    logger.info(f"Attachment payload: {attachment.payload}")
+    
+    # Отправляем
+    await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        attachments=[attachment]
+    )
 
 async def process_album(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
     """Обрабатывает альбом из нескольких фотографий"""
@@ -703,11 +1215,9 @@ async def process_album(data: dict, watermark: dict, position: dict, crop_for_av
             await bot.send_message(chat_id, "❌ Произошла ошибка при обработке альбома")
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
-            
-                        
-            
+
 async def send_album_results(chat_id: int, processed_files: List[Dict], failed_files: List[tuple], total_files: int, crop_for_avatar: bool):
-    """Отправляет результаты обработки альбома (версия без финального сообщения)"""
+    """Отправляет результаты обработки альбома"""
     
     # Отправляем успешно обработанные файлы
     if processed_files:
@@ -746,14 +1256,13 @@ async def send_album_results(chat_id: int, processed_files: List[Dict], failed_f
                     f"❌ Не удалось отправить файл {processed_file['index']}"
                 )
         
-        # Не отправляем финальное сообщение, чтобы избежать ошибок
-        # Вместо этого отправляем краткое сообщение-суммарий только если были ошибки
-        if failed_files:
-            summary = f"✅ {len(processed_files)}/{total_files} обработано успешно"
-            try:
-                await bot.send_message(chat_id, summary)
-            except Exception as e:
-                logger.error(f"Error sending summary: {e}")
+        # Отправляем кнопку для повторной обработки
+        reprocess_keyboard = build_reprocess_keyboard()
+        await bot.send_message(
+            chat_id=chat_id,
+            text="✅ Готово! Хотите обработать еще одно фото или видео?",
+            attachments=[reprocess_keyboard.as_markup()]
+        )
     
     # Сообщаем о неудачных файлах
     if failed_files:
@@ -770,9 +1279,6 @@ async def send_album_results(chat_id: int, processed_files: List[Dict], failed_f
                 await bot.send_message(chat_id, failed_text)
         except Exception as e:
             logger.error(f"Error sending failed files message: {e}")
-
-
-
 
 def cleanup_album_files(files: List[Dict], processed_files: List[Dict]):
     """Очищает временные файлы после обработки альбома"""
@@ -794,149 +1300,6 @@ def cleanup_album_files(files: List[Dict], processed_files: List[Dict]):
                 logger.debug(f"Deleted output file: {processed_file['path']}")
         except Exception as e:
             logger.error(f"Error deleting output file {processed_file['path']}: {e}")
-            
-
-async def send_watermark_choice(chat_id: int, session_id: str):
-    """Отправляет простой текст с вариантами водяных знаков"""
-    text = "🎨 Какой водяной знак наложить?\n\n"
-    for i, wm in enumerate(WATERMARKS, 1):
-        if wm.get("active", True):
-            text += f"{i}. {wm['text']}\n"
-    
-    text += "\nНапишите номер выбранного варианта:"
-    
-    logger.info(f"Sending watermark choice to chat {chat_id}")
-    await bot.send_message(chat_id=chat_id, text=text)
-
-async def send_position_choice(chat_id: int, session_id: str):
-    """Отправляет простой текст с вариантами позиций"""
-    text = "📍 Где разместить водяной знак?\n\n"
-    for i, pos in enumerate(POSITIONS, 1):
-        text += f"{i}. {pos['text']}\n"
-    
-    text += "\nНапишите номер выбранного варианта:"
-    
-    logger.info(f"Sending position choice to chat {chat_id}")
-    await bot.send_message(chat_id=chat_id, text=text)
-
-async def send_crop_choice(chat_id: int, session_id: str):
-    """Отправляет вопрос о кадрировании для аватара"""
-    text = "👤 Требуется ли оптимизировать результат для аватарки?\n\n"
-    text += "Кадрирование сделает фото квадратным, что идеально подходит для аватаров в социальных сетях.\n\n"
-    
-    for i, opt in enumerate(CROP_OPTIONS, 1):
-        text += f"{i}. {opt['text']}\n"
-    
-    text += "\nНапишите номер выбранного варианта:"
-    
-    logger.info(f"Sending crop choice to chat {chat_id}")
-    await bot.send_message(chat_id=chat_id, text=text)
-
-async def handle_text_message(chat_id: int, user_id: int, text: str):
-    """Обрабатывает текстовые ответы с поддержкой альбомов"""
-    logger.info(f"Handling text message: '{text}' from user {user_id}")
-    
-    session_files = list(BotConfig.DATA_DIR.glob("*"))
-    logger.info(f"Searching in {len(session_files)} session files")
-    
-    active_session = None
-    is_album = False
-    
-    for session_file in session_files:
-        if session_file.is_file():
-            try:
-                data = load_message_data(session_file.name)
-                if data and data.get("user_id") == user_id:
-                    step = data.get("step")
-                    if step in ["waiting_watermark", "waiting_position", "waiting_crop"]:
-                        active_session = data
-                        is_album = data.get("is_album", False)
-                        logger.info(f"Found active session: {session_file.name} with step={step}, is_album={is_album}")
-                        break
-            except Exception as e:
-                logger.error(f"Error loading {session_file.name}: {e}")
-    
-    if not active_session:
-        logger.info(f"No active session found for user {user_id}")
-        return
-    
-    try:
-        choice = int(text)
-        logger.info(f"Parsed choice: {choice}")
-        
-        if active_session["step"] == "waiting_watermark":
-            if 1 <= choice <= len(WATERMARKS):
-                watermark = WATERMARKS[choice - 1]
-                active_session["watermark"] = watermark["callback_data"]
-                active_session["step"] = "waiting_position"
-                save_message_data(active_session["session_id"], active_session)
-                
-                logger.info(f"Watermark selected: {watermark['text']}")
-                
-                if is_album:
-                    await send_position_choice_for_album(chat_id, active_session["session_id"])
-                else:
-                    await send_position_choice(chat_id, active_session["session_id"])
-            else:
-                logger.warning(f"Invalid watermark choice: {choice}")
-                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
-                
-        elif active_session["step"] == "waiting_position":
-            if 1 <= choice <= len(POSITIONS):
-                position = POSITIONS[choice - 1]
-                active_session["position"] = position["callback_data"]
-                active_session["step"] = "waiting_crop"
-                save_message_data(active_session["session_id"], active_session)
-                
-                logger.info(f"Position selected: {position['text']}")
-                
-                if is_album:
-                    await send_crop_choice_for_album(chat_id, active_session["session_id"])
-                else:
-                    await send_crop_choice(chat_id, active_session["session_id"])
-            else:
-                logger.warning(f"Invalid position choice: {choice}")
-                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
-        
-        elif active_session["step"] == "waiting_crop":
-            if 1 <= choice <= len(CROP_OPTIONS):
-                crop_option = CROP_OPTIONS[choice - 1]
-                active_session["crop_for_avatar"] = crop_option["crop"]
-                active_session["step"] = "processing"
-                save_message_data(active_session["session_id"], active_session)
-                
-                watermark = get_watermark_by_callback(active_session["watermark"])
-                position = get_position_by_callback(active_session["position"])
-                
-                logger.info(f"Crop option selected: {crop_option['text']}")
-                
-                crop_text = "кадрированием для аватара" if crop_option["crop"] else "без кадрирования"
-                
-                if is_album:
-                    total_files = active_session.get("total_files", 0)
-                    await bot.send_message(
-                        chat_id=chat_id,
-                        text=f"✅ Выбрано для {total_files} фотографий:\n"
-                             f"Водяной знак: {watermark['text']}\n"
-                             f"Расположение: {position['text']}\n"
-                             f"Кадрирование: {crop_text}\n\n"
-                             f"⏳ Начинаю обработку..."
-                    )
-                    asyncio.create_task(process_album(active_session, watermark, position, crop_option["crop"], chat_id))
-                else:
-                    await bot.send_message(
-                        chat_id=chat_id,
-                        text=f"✅ Выбран водяной знак {watermark['text']}, расположение {position['text']} и {crop_text}. Обработка началась..."
-                    )
-                    asyncio.create_task(process_file(active_session, watermark, position, crop_option["crop"], chat_id))
-            else:
-                logger.warning(f"Invalid crop choice: {choice}")
-                await bot.send_message(chat_id, "❌ Неверный номер. Пожалуйста, выберите номер из списка.")
-                
-    except ValueError:
-        logger.warning(f"Invalid number format: {text}")
-        await bot.send_message(chat_id, "❌ Пожалуйста, введите номер варианта.")
-        
 
 async def process_file(data: dict, watermark: dict, position: dict, crop_for_avatar: bool, chat_id: int):
     """Обрабатывает одиночный файл"""
@@ -987,13 +1350,21 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
             # Создаем InputMedia
             input_media = InputMedia(str(final_output))
             
-            # Отправляем файл с текстом (текст обязателен!)
+            # Отправляем файл с текстом
             await bot.send_message(
                 chat_id=chat_id,
                 text=f"Ваш файл{crop_text} с водяным знаком готов!",
                 attachments=[input_media]
             )
             logger.info("File sent successfully")
+            
+            # Отправляем кнопку для повторной обработки
+            reprocess_keyboard = build_reprocess_keyboard()
+            await bot.send_message(
+                chat_id=chat_id,
+                text="✅ Готово! Хотите обработать еще одно фото или видео?",
+                attachments=[reprocess_keyboard.as_markup()]
+            )
         
         # Удаляем временные файлы
         try:
@@ -1012,17 +1383,7 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
             await bot.send_message(chat_id, "❌ Ошибка при обработке файла")
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
-            
-            
-            
-# Функция для отправки обычных текстовых сообщений с обработкой ошибок
-async def safe_send_message(chat_id: int, text: str):
-    """Безопасная отправка сообщения с обработкой ошибок"""
-    try:
-        await bot.send_message(chat_id=chat_id, text=text)
-    except Exception as e:
-        logger.error(f"Error sending message: {e}")
-            
+
 # Обработчик команды /start
 @dp.message_created(Command("start"))
 async def start_command(message: Message, context: Context):
@@ -1075,5 +1436,3 @@ if __name__ == "__main__":
         logger.info("\nBot stopped by user")
     except Exception as e:
         logger.error(f"Bot stopped with error: {e}")
-        
-
