@@ -31,15 +31,29 @@ class Parameters:
     inline = [
         [
             {
-                "text": '↖️',
+                "text": '↖️ Левый верхний',
                 "callback_data": "LEFT+UP"
             },
+            {
+                "text": '↗️ Правый верхний',
+                "callback_data": "RIGHT+UP"
+            }
         ],
         [
             {
-                "text": '↙️',
+                "text": '↙️ Левый нижний',
                 "callback_data": "LEFT+DOWN"
             },
+            {
+                "text": '↘️ Правый нижний',
+                "callback_data": "RIGHT+DOWN"
+            }
+        ],
+        [
+            {
+                "text": '🎯 Центр',
+                "callback_data": "CENTER"
+            }
         ]
     ]
     

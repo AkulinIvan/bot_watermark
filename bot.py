@@ -28,7 +28,6 @@ except ImportError:
 from maxapi import Bot, Dispatcher
 from maxapi.context.context import MemoryContext as Context
 from maxapi.types import Message, InputMedia
-from maxapi.types.callback import Callback
 from maxapi.enums.sender_action import SenderAction
 from maxapi.enums.upload_type import UploadType
 from maxapi.enums.parse_mode import ParseMode
@@ -122,35 +121,7 @@ CROP_OPTIONS = [
     {"text": "❌ Нет, оставить как есть", "callback_data": "crop_no", "crop": False},
 ]
 
-# ============= Создание тестовых водяных знаков =============
-def create_test_watermarks():
-    """Создает тестовые PNG водяные знаки если их нет"""
-    size = (400, 100)
-    
-    # Проверяем и создаем красный водяной знак
-    red_path = BotConfig.WATERMARKS_DIR / "kvk_red.png"
-    if not red_path.exists():
-        img_red = Image.new('RGBA', size, (255, 0, 0, 180))
-        draw = ImageDraw.Draw(img_red)
-        try:
-            font = ImageFont.truetype("arial.ttf", 36)
-        except:
-            font = ImageFont.load_default()
-        draw.text((50, 30), "WATERMARK", fill=(255, 255, 255, 255), font=font)
-        img_red.save(red_path)
-        logger.info(f"Created test watermark: {red_path}")
-    
-    # Проверяем и создаем белый водяной знак
-    white_path = BotConfig.WATERMARKS_DIR / "kvk_white.png"
-    if not white_path.exists():
-        img_white = Image.new('RGBA', size, (255, 255, 255, 180))
-        draw = ImageDraw.Draw(img_white)
-        draw.text((50, 30), "WATERMARK", fill=(0, 0, 0, 255), font=font)
-        img_white.save(white_path)
-        logger.info(f"Created test watermark: {white_path}")
 
-# Создаем водяные знаки при запуске
-create_test_watermarks()
 
 # ============= Вспомогательные функции =============
 def get_chat_dir(chat_id: int) -> Path:
