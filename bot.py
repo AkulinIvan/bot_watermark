@@ -127,7 +127,7 @@ CROP_OPTIONS = [
 CANCEL_BUTTON = {"text": "❌ Отменить", "callback_data": "cancel"}
 
 # Кнопки для повторной обработки
-REPROCESS_BUTTON = {"text": "🔄 Обработать другое фото", "callback_data": "reprocess"}
+REPROCESS_BUTTON = {"text": "🔄 Обработать другой файл", "callback_data": "reprocess"}
 
 
 # ============= Вспомогательные функции =============
@@ -425,7 +425,7 @@ def get_attachments_from_message(message: Message) -> List[dict]:
                                 'url': url,
                                 'file_id': getattr(att.payload, 'video_id', None),
                                 'mime_type': 'video/mp4',
-                                'file_name': f"video_{uuid.uuid4().hex}.mp4"
+                                'file_name': f"video_{uuid.uuid4().hex}.mp4"  # Уже правильно
                             })
     
     return attachments
@@ -711,7 +711,7 @@ async def handle_callback(callback_query, context: Context):
             total_files = active_session.get("total_files", 0)
             await bot.send_message(
                 chat_id=chat_id,
-                text=f"✅ Выбрано для {total_files} фотографий:\n"
+                text=f"✅ Выбрано для {total_files} файлов:\n"
                      f"Водяной знак: {watermark['text']}\n"
                      f"Расположение: {position['text']}\n"
                      f"Кадрирование: {crop_text}\n\n"
@@ -831,7 +831,6 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
                 return
             
             file_name = att.get('file_name', f"{uuid.uuid4()}.jpg")
-            output_path = file_path.parent / change_filename(file_name)
             
             chat_dir = get_chat_dir(user_id)
             final_path = chat_dir / file_name
@@ -855,7 +854,7 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
             save_message_data(session_id, message_data)
             
             await send_watermark_choice(chat_id, session_id)
-            break  # Для одиночного файла берем только первый
+            break
 
 async def send_position_choice(chat_id: int, session_id: str):
     """Отправляет выбор позиции с кнопками"""
@@ -949,7 +948,7 @@ async def send_position_choice_for_album(chat_id: int, session_id: str):
     """Отправляет выбор позиции для альбома с кнопками"""
     from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
     
-    text = "📍 Выберите расположение водяного знака для всех фотографий:"
+    text = "📍 Выберите расположение водяного знака для всех файлов:"
     
     # Создаем builder
     builder = InlineKeyboardBuilder()
@@ -998,7 +997,7 @@ async def send_crop_choice_for_album(chat_id: int, session_id: str):
     """Отправляет вопрос о кадрировании для альбома с кнопками"""
     from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
     
-    text = "👤 Требуется ли оптимизировать результаты для аватарки?\n\nКадрирование сделает все фото квадратными, что идеально подходит для аватаров."
+    text = "👤 Требуется ли оптимизировать результаты для аватарки?\n\nКадрирование сделает все фото квадратными, что идеально подходит для аватаров.\n\nНе работает для видео."
     
     # Создаем builder
     builder = InlineKeyboardBuilder()
@@ -1037,7 +1036,7 @@ async def send_watermark_choice_for_album(chat_id: int, session_id: str, total_f
     """Отправляет выбор водяного знака для альбома с кнопками"""
     from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
     
-    text = f"🎨 У вас альбом из {total_files} фотографий!\n\nВыберите водяной знак, который будет применен ко всем фотографиям:"
+    text = f"🎨 У вас альбом из {total_files} файлов!\n\nВыберите водяной знак, который будет применен ко всем файлам:"
     
     # Создаем builder
     builder = InlineKeyboardBuilder()
@@ -1227,7 +1226,7 @@ async def send_album_results(chat_id: int, processed_files: List[Dict], failed_f
         try:
             await bot.send_message(
                 chat_id=chat_id,
-                text=f"✅ Обработано {len(processed_files)} из {total_files} фотографий{crop_text}!\n\nОтправляю результаты..."
+                text=f"✅ Обработано {len(processed_files)} из {total_files} файлов{crop_text}!\n\nОтправляю результаты..."
             )
             await asyncio.sleep(0.5)
         except Exception as e:
@@ -1242,7 +1241,7 @@ async def send_album_results(chat_id: int, processed_files: List[Dict], failed_f
                 # Отправляем файл с текстом
                 await bot.send_message(
                     chat_id=chat_id,
-                    text=f"📸 Фотография {processed_file['index']} из {total_files}",
+                    text=f"Файл {processed_file['index']} из {total_files}",
                     attachments=[input_media]
                 )
                 
