@@ -68,6 +68,9 @@ class BotConfig:
     VERTICAL_SQUARE = config.vertical_square
     HORISONTAL_SQUARE = config.horisontal_square
     
+    # Размер водяного знака (% от ширины)
+    WATERMARK_SIZE_PERCENT = config.watermark_size_percent
+    
     # Отступы
     MARGIN_LEFT = config.margin["left"]
     MARGIN_RIGHT = config.margin["right"]
@@ -103,7 +106,8 @@ for wm in config.watermark:
         "text": wm["text"],
         "path": wm["path"],
         "callback_data": wm["callback_data"],
-        "active": True
+        "active": True,
+        "height": wm.get("height", 200),
     }
     WATERMARKS.append(wm_entry)
 
@@ -197,11 +201,13 @@ def change_filename(filename: str, suffix: str = "_wm") -> str:
     else:
         return f"{filename}{suffix}"
 
-def process_image(input_path: Path, output_path: Path, watermark_path: Path, position: str, crop_for_avatar: bool = True) -> bool:
-    """Обрабатывает изображение: изменяет размер, обрезает до квадрата, накладывает водяной знак"""
+def process_image(input_path: Path, output_path: Path, watermark_path: Path, position: str, crop_for_avatar: bool = True, watermark_height: int = 200) -> bool:
+    """Обрабатывает изображение: обрезает до квадрата (если нужно), накладывает водяной знак
+    НЕ изменяет размер изображения, только обрезает при необходимости
+    """
     try:
         with Image.open(input_path).convert("RGBA") as img:
-            # Обрезаем до квадрата если нужно
+            # Обрезаем до квадрата если нужно (без изменения размера)
             if BotConfig.SQUARE and crop_for_avatar:
                 width, height = img.size
                 if width > height:
@@ -218,20 +224,32 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                         crop_box = (0, (height - width) // 2, width, (height + width) // 2)
                 
                 img = img.crop(crop_box)
-                img = img.resize((BotConfig.SQUARE_SIZE, BotConfig.SQUARE_SIZE), Image.Resampling.LANCZOS)
+                # НЕ изменяем размер! Оставляем как есть
+                logger.info(f"Cropped to square: {img.size}")
             else:
-                # Если не нужно кадрировать для аватара, просто масштабируем до максимального размера
-                if max(img.size) > BotConfig.MAX_IMAGE_SIZE:
-                    ratio = BotConfig.MAX_IMAGE_SIZE / max(img.size)
-                    new_size = (int(img.size[0] * ratio), int(img.size[1] * ratio))
-                    img = img.resize(new_size, Image.Resampling.LANCZOS)
+                # Если не нужно кадрировать, не меняем размер вообще
+                logger.info(f"Keeping original size: {img.size}")
             
             # Открываем водяной знак
             with Image.open(watermark_path).convert("RGBA") as watermark:
-                # Изменяем размер водяного знака (15% от ширины изображения)
-                wm_width = int(img.size[0] * 0.15)
-                wm_height = int(watermark.size[1] * (wm_width / watermark.size[0]))
-                watermark = watermark.resize((wm_width, wm_height), Image.Resampling.LANCZOS)
+                # Используем указанную высоту водяного знака в пикселях
+                target_height = watermark_height
+                
+                # Проверяем, чтобы водяной знак не был больше изображения
+                if target_height > img.size[1]:
+                    target_height = int(img.size[1] * 0.3)  # Если изображение маленькое, уменьшаем до 30% от высоты
+                    logger.warning(f"Watermark height {watermark_height}px exceeds image height {img.size[1]}px, reducing to {target_height}px")
+                
+                # Вычисляем новую ширину с сохранением пропорций
+                original_width, original_height = watermark.size
+                aspect_ratio = original_width / original_height
+                new_width = int(target_height * aspect_ratio)
+                new_height = target_height
+                
+                # Масштабируем водяной знак
+                watermark = watermark.resize((new_width, new_height), Image.Resampling.LANCZOS)
+                
+                logger.info(f"Watermark resized from {original_width}x{original_height} to {new_width}x{new_height} (target height: {target_height}px)")
                 
                 # Вычисляем отступы
                 left = BotConfig.MARGIN_LEFT
@@ -268,18 +286,18 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                 # Накладываем водяной знак
                 img.paste(watermark, (int(x), int(y)), watermark)
             
-            # Сохраняем результат в PNG
+            # Сохраняем результат в PNG (сохраняем исходное качество)
             output_path = output_path.with_suffix('.png')
             img.save(output_path, format='PNG', optimize=True)
-            logger.info(f"Image saved to {output_path}")
+            logger.info(f"Image saved to {output_path} (size: {img.size})")
             return True
             
     except Exception as e:
         logger.error(f"Error processing image: {e}")
         return False
 
-def process_video(input_path: Path, output_path: Path, watermark_path: Path, position: str) -> bool:
-    """Обрабатывает видео: накладывает водяной знак"""
+def process_video(input_path: Path, output_path: Path, watermark_path: Path, position: str, watermark_height: int = 200) -> bool:
+    """Обрабатывает видео: накладывает водяной знак (не изменяет размер видео)"""
     if not MOVIEPY_AVAILABLE:
         logger.warning("MoviePy not available, skipping video processing")
         return False
@@ -287,45 +305,80 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
     try:
         # Загружаем видео
         video = VideoFileClip(str(input_path))
+        original_size = (video.w, video.h)
+        logger.info(f"Original video size: {original_size}")
         
         # Загружаем водяной знак
         watermark = ImageClip(str(watermark_path))
         
-        # Изменяем размер водяного знака (15% от ширины видео)
+        # Используем указанную высоту водяного знака
+        target_height = watermark_height
+        
+        # Проверяем, чтобы водяной знак не был больше видео
+        if target_height > video.h:
+            target_height = int(video.h * 0.3)
+            logger.warning(f"Watermark height {watermark_height}px exceeds video height {video.h}px, reducing to {target_height}px")
+        
+        # Вычисляем новую ширину с сохранением пропорций
+        original_width, original_height = watermark.size
+        aspect_ratio = original_width / original_height
+        new_width = int(target_height * aspect_ratio)
+        new_height = target_height
+        
+        # Изменяем размер водяного знака
         try:
-            # Пробуем новый API
-            watermark = watermark.resized(width=video.w * 0.15)
+            watermark = watermark.resized((new_width, new_height))
         except AttributeError:
             try:
-                # Пробуем старый API
-                watermark = watermark.resize(width=video.w * 0.15)
+                watermark = watermark.resize((new_width, new_height))
             except Exception as resize_error:
-                logger.warning(f"Resize with width failed: {resize_error}")
-                # Если не работает с шириной, пробуем с масштабом
+                logger.warning(f"Resize with dimensions failed: {resize_error}")
+                scale_factor = target_height / original_height
                 try:
-                    watermark = watermark.resized(scale=0.15)
+                    watermark = watermark.resized(scale=scale_factor)
                 except:
-                    watermark = watermark.resize(scale=0.15)
+                    watermark = watermark.resize(scale=scale_factor)
+        
+        logger.info(f"Video watermark resized from {original_width}x{original_height} to {new_width}x{new_height} (target height: {target_height}px)")
         
         # Устанавливаем длительность
         watermark = watermark.with_duration(video.duration)
         
-        # Устанавливаем позицию
+        # Устанавливаем позицию (используем отступы из конфига)
+        left = BotConfig.MARGIN_LEFT
+        right = BotConfig.MARGIN_RIGHT
+        top = BotConfig.MARGIN_TOP
+        bottom = BotConfig.MARGIN_BOTTOM
+        
+        if BotConfig.MARGIN_LEFT > 0:
+            left = (video.w / 100) * BotConfig.MARGIN_LEFT
+        if BotConfig.MARGIN_RIGHT > 0:
+            right = (video.w / 100) * BotConfig.MARGIN_RIGHT
+        if BotConfig.MARGIN_TOP > 0:
+            top = (video.h / 100) * BotConfig.MARGIN_TOP
+        if BotConfig.MARGIN_BOTTOM > 0:
+            bottom = (video.h / 100) * BotConfig.MARGIN_BOTTOM
+        
+        left = max(left, BotConfig.MIN_LEFT)
+        right = max(right, BotConfig.MIN_RIGHT)
+        top = max(top, BotConfig.MIN_TOP)
+        bottom = max(bottom, BotConfig.MIN_BOTTOM)
+        
         if position == "LEFT+UP":
-            watermark = watermark.with_position((10, 10))
+            watermark = watermark.with_position((left, top))
         elif position == "RIGHT+UP":
-            watermark = watermark.with_position((video.w - watermark.w - 10, 10))
+            watermark = watermark.with_position((video.w - watermark.w - right, top))
         elif position == "LEFT+DOWN":
-            watermark = watermark.with_position((10, video.h - watermark.h - 10))
+            watermark = watermark.with_position((left, video.h - watermark.h - bottom))
         elif position == "RIGHT+DOWN":
-            watermark = watermark.with_position((video.w - watermark.w - 10, video.h - watermark.h - 10))
+            watermark = watermark.with_position((video.w - watermark.w - right, video.h - watermark.h - bottom))
         else:
             watermark = watermark.with_position(('center', 'center'))
         
         # Композируем видео
         final = CompositeVideoClip([video, watermark])
         
-        # Сохраняем результат
+        # Сохраняем результат (сохраняем исходное качество)
         output_path = output_path.with_suffix('.mp4')
         
         # Пробуем разные варианты write_videofile
@@ -365,7 +418,7 @@ def process_video(input_path: Path, output_path: Path, watermark_path: Path, pos
         watermark.close()
         final.close()
         
-        logger.info(f"Video saved to {output_path}")
+        logger.info(f"Video saved to {output_path} (size: {original_size})")
         return True
         
     except Exception as e:
@@ -1127,8 +1180,10 @@ async def process_album(data: dict, watermark: dict, position: dict, crop_for_av
     try:
         files = data.get("files", [])
         total_files = len(files)
+        watermark_height = watermark.get("height", 200)  # Получаем высоту из конфига водяного знака
         
         logger.info(f"Processing album with {total_files} files")
+        logger.info(f"Watermark height: {watermark_height}px")
         
         # Показываем, что бот обрабатывает
         try:
@@ -1157,10 +1212,10 @@ async def process_album(data: dict, watermark: dict, position: dict, crop_for_av
                 
                 if mime_type.startswith("image/"):
                     logger.info(f"Processing image {i}/{total_files}...")
-                    success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar)
+                    success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar, watermark_height)
                 elif mime_type.startswith("video/"):
                     logger.info(f"Processing video {i}/{total_files}...")
-                    success = process_video(file_path, output_path, watermark_path, position["callback_data"])
+                    success = process_video(file_path, output_path, watermark_path, position["callback_data"], watermark_height)
                 else:
                     failed_files.append((i, f"Неподдерживаемый тип файла: {mime_type}"))
                     continue
@@ -1203,7 +1258,8 @@ async def process_album(data: dict, watermark: dict, position: dict, crop_for_av
             await bot.send_message(chat_id, "❌ Произошла ошибка при обработке альбома")
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
-
+            
+            
 async def send_album_results(chat_id: int, processed_files: List[Dict], failed_files: List[tuple], total_files: int, crop_for_avatar: bool):
     """Отправляет результаты обработки альбома"""
     
@@ -1295,9 +1351,11 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
         file_path = Path(data["file_path"])
         output_path = Path(data["output_path"])
         watermark_path = BotConfig.WATERMARKS_DIR / watermark["path"]
+        watermark_height = watermark.get("height", 200)  # Получаем высоту из конфига водяного знака
         
         logger.info(f"Watermark path: {watermark_path}")
         logger.info(f"Watermark exists: {watermark_path.exists()}")
+        logger.info(f"Watermark height: {watermark_height}px")
         logger.info(f"Crop for avatar: {crop_for_avatar}")
         
         if not watermark_path.exists():
@@ -1318,10 +1376,10 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
         
         if mime_type.startswith("image/"):
             logger.info("Processing image...")
-            success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar)
+            success = process_image(file_path, output_path, watermark_path, position["callback_data"], crop_for_avatar, watermark_height)
         elif mime_type.startswith("video/"):
             logger.info("Processing video...")
-            success = process_video(file_path, output_path, watermark_path, position["callback_data"])
+            success = process_video(file_path, output_path, watermark_path, position["callback_data"], watermark_height)
         
         if not success:
             error_msg = "Во время выполнения операции произошла ошибка"
@@ -1505,6 +1563,7 @@ async def main():
     
     logger.info(f"Max file size: {BotConfig.MAX_FILE_SIZE_MB} MB")
     logger.info(f"Crop for avatar: {'Enabled' if BotConfig.SQUARE else 'Disabled'}")
+    logger.info(f"Watermark size: {BotConfig.WATERMARK_SIZE_PERCENT}% of image width")
     logger.info("=" * 50)
     
     await dp.start_polling(bot)
