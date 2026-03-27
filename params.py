@@ -2,7 +2,7 @@
 
 class Parameters:
     # Токен бота
-    bot_token = "f9LHodD0cOIkPDgs3Cvmj72Y4vJHMpceEqfqDNAmIDGiUb2kFmjhfqvxG7HVTtRI8B6y4BUsrXBY-QsVPDrT"
+    bot_token = ""
     
     # Администраторы бота
     admin = []
