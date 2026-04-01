@@ -69,6 +69,8 @@ class Parameters:
         "height": 1280,
     }
     
+    watermark_size_percent = 30
+    
     # Настройки обрезки
     square = True                    # Обрезать до квадрата
     vertical_square = "top"          # Для вертикальных фото: "top" или "center"

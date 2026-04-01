@@ -200,80 +200,88 @@ def change_filename(filename: str, suffix: str = "_wm") -> str:
         return f"{filename}{suffix}"
 
 def process_image(input_path: Path, output_path: Path, watermark_path: Path, position: str, crop_for_avatar: bool = True) -> bool:
-    """Обрабатывает изображение: обрезает до квадрата, накладывает водяной знак в исходном размере"""
+    """Обрабатывает изображение: масштабирует до 1920px, обрезает до квадрата, накладывает водяной знак"""
     try:
         # Открываем изображение и получаем информацию о формате
         with Image.open(input_path) as img_info:
             original_format = img_info.format
-            logger.info(f"Original image format: {original_format}, size: {img_info.size}")
+            original_size = img_info.size
+            logger.info(f"Original image format: {original_format}, size: {original_size}")
         
-        # Открываем изображение в режиме RGBA для работы с прозрачностью
+        # Открываем изображение в режиме RGBA
         with Image.open(input_path).convert("RGBA") as img:
-            # Сохраняем оригинальные размеры
             original_width, original_height = img.size
             
-            # Обрезаем до квадрата если нужно
+            # ============= МАСШТАБИРОВАНИЕ ЕСЛИ БОЛЬШЕ 1920px =============
+            max_dimension = 1920
+            if max(original_width, original_height) > max_dimension:
+                # Вычисляем коэффициент масштабирования
+                if original_width > original_height:
+                    ratio = max_dimension / original_width
+                else:
+                    ratio = max_dimension / original_height
+                
+                new_width = int(original_width * ratio)
+                new_height = int(original_height * ratio)
+                
+                logger.info(f"Scaling image from {original_width}x{original_height} to {new_width}x{new_height}")
+                img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+                logger.info(f"Image scaled successfully")
+            
+            # ============= КАДРИРОВАНИЕ =============
             if BotConfig.SQUARE and crop_for_avatar:
                 width, height = img.size
+                
+                # Определяем целевой размер квадрата
+                if BotConfig.SQUARE_SIZE:
+                    target_size = BotConfig.SQUARE_SIZE
+                else:
+                    target_size = min(width, height)
+                
+                # Обрезаем до квадрата
                 if width > height:
-                    # Горизонтальное фото - обрезаем по центру или верху
+                    # Горизонтальное фото
                     if BotConfig.HORISONTAL_SQUARE == "top":
                         crop_box = (0, 0, height, height)
-                    else:
+                    else:  # center
                         crop_box = ((width - height) // 2, 0, (width + height) // 2, height)
                 else:
-                    # Вертикальное фото - обрезаем по верху
+                    # Вертикальное фото
                     if BotConfig.VERTICAL_SQUARE == "top":
                         crop_box = (0, 0, width, width)
-                    else:
+                    else:  # center
                         crop_box = (0, (height - width) // 2, width, (height + width) // 2)
                 
                 img = img.crop(crop_box)
-                # Изменяем размер до SQUARE_SIZE если нужно
-                if BotConfig.SQUARE_SIZE and img.size != (BotConfig.SQUARE_SIZE, BotConfig.SQUARE_SIZE):
-                    img = img.resize((BotConfig.SQUARE_SIZE, BotConfig.SQUARE_SIZE), Image.Resampling.LANCZOS)
                 
-                final_width, final_height = img.size
-                logger.info(f"Image cropped to square: {final_width}x{final_height}")
-            else:
-                final_width, final_height = img.size
-                logger.info(f"Image kept original size: {final_width}x{final_height}")
+                # Изменяем размер до target_size если нужно
+                if img.size != (target_size, target_size):
+                    img = img.resize((target_size, target_size), Image.Resampling.LANCZOS)
+                
+                logger.info(f"Image cropped to square: {img.size}")
             
-            # Открываем водяной знак
+            final_width, final_height = img.size
+            logger.info(f"Final image size before watermark: {final_width}x{final_height}")
+            
+            # ============= НАЛОЖЕНИЕ ВОДЯНОГО ЗНАКА =============
             with Image.open(watermark_path).convert("RGBA") as watermark:
-                # НЕ ИЗМЕНЯЕМ размер водяного знака - оставляем исходный
-                logger.info(f"Watermark original size: {watermark.size}")
+                wm_width, wm_height = watermark.size
+                logger.info(f"Watermark size: {wm_width}x{wm_height}")
                 
-                # Только если водяной знак больше изображения, уменьшаем его до 80% изображения
-                if watermark.size[0] > final_width or watermark.size[1] > final_height:
-                    # Если водяной знак больше изображения, масштабируем его до 80% от изображения
-                    max_width = int(final_width * 0.8)
-                    max_height = int(final_height * 0.8)
-                    
-                    # Масштабируем с сохранением пропорций
-                    ratio = min(max_width / watermark.size[0], max_height / watermark.size[1])
-                    new_width = int(watermark.size[0] * ratio)
-                    new_height = int(watermark.size[1] * ratio)
-                    
-                    watermark = watermark.resize((new_width, new_height), Image.Resampling.LANCZOS)
-                    logger.warning(f"Watermark was larger than image, resized to {new_width}x{new_height}")
-                else:
-                    logger.info(f"Watermark kept original size: {watermark.size}")
-                
-                # Вычисляем отступы (в пикселях)
-                left = BotConfig.MARGIN_LEFT
-                right = BotConfig.MARGIN_RIGHT
-                top = BotConfig.MARGIN_TOP
-                bottom = BotConfig.MARGIN_BOTTOM
+                # Вычисляем отступы
+                left = BotConfig.MIN_LEFT
+                right = BotConfig.MIN_RIGHT
+                top = BotConfig.MIN_TOP
+                bottom = BotConfig.MIN_BOTTOM
                 
                 if BotConfig.MARGIN_LEFT > 0:
-                    left = (final_width / 100) * BotConfig.MARGIN_LEFT
+                    left = int((final_width / 100) * BotConfig.MARGIN_LEFT)
                 if BotConfig.MARGIN_RIGHT > 0:
-                    right = (final_width / 100) * BotConfig.MARGIN_RIGHT
+                    right = int((final_width / 100) * BotConfig.MARGIN_RIGHT)
                 if BotConfig.MARGIN_TOP > 0:
-                    top = (final_height / 100) * BotConfig.MARGIN_TOP
+                    top = int((final_height / 100) * BotConfig.MARGIN_TOP)
                 if BotConfig.MARGIN_BOTTOM > 0:
-                    bottom = (final_height / 100) * BotConfig.MARGIN_BOTTOM
+                    bottom = int((final_height / 100) * BotConfig.MARGIN_BOTTOM)
                 
                 left = max(left, BotConfig.MIN_LEFT)
                 right = max(right, BotConfig.MIN_RIGHT)
@@ -284,50 +292,65 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                 if position == "LEFT+UP":
                     x, y = left, top
                 elif position == "RIGHT+UP":
-                    x, y = final_width - watermark.size[0] - right, top
+                    x = final_width - wm_width - right
+                    y = top
                 elif position == "LEFT+DOWN":
-                    x, y = left, final_height - watermark.size[1] - bottom
+                    x = left
+                    y = final_height - wm_height - bottom
                 elif position == "RIGHT+DOWN":
-                    x, y = final_width - watermark.size[0] - right, final_height - watermark.size[1] - bottom
+                    x = final_width - wm_width - right
+                    y = final_height - wm_height - bottom
                 else:  # CENTER
-                    x, y = (final_width - watermark.size[0]) // 2, (final_height - watermark.size[1]) // 2
+                    x = (final_width - wm_width) // 2
+                    y = (final_height - wm_height) // 2
                 
-                logger.info(f"Watermark placed at ({int(x)}, {int(y)}), size: {watermark.size}")
+                # Если водяной знак выходит за границы, корректируем позицию
+                if x < 0:
+                    x = 0
+                    logger.warning("Watermark exceeds left edge, adjusted")
+                if y < 0:
+                    y = 0
+                    logger.warning("Watermark exceeds top edge, adjusted")
+                if x + wm_width > final_width:
+                    x = final_width - wm_width
+                    logger.warning("Watermark exceeds right edge, adjusted")
+                if y + wm_height > final_height:
+                    y = final_height - wm_height
+                    logger.warning("Watermark exceeds bottom edge, adjusted")
+                
+                logger.info(f"Watermark placed at ({x}, {y})")
                 
                 # Накладываем водяной знак
-                img.paste(watermark, (int(x), int(y)), watermark)
+                img.paste(watermark, (x, y), watermark)
             
-            # Сохраняем изображение в исходном формате с максимальным качеством
-            # Определяем формат для сохранения
+            # ============= СОХРАНЕНИЕ =============
+            # Сохраняем в исходном формате с максимальным качеством
             save_format = original_format.upper() if original_format else 'PNG'
             if save_format == 'JPG':
                 save_format = 'JPEG'
             
-            # Определяем расширение файла
+            # Определяем расширение
             if save_format == 'JPEG':
                 output_path = output_path.with_suffix('.jpg')
             elif save_format == 'PNG':
                 output_path = output_path.with_suffix('.png')
             else:
-                # Для WEBP и других форматов сохраняем как PNG для сохранения прозрачности
                 save_format = 'PNG'
                 output_path = output_path.with_suffix('.png')
             
-            logger.info(f"Saving as {save_format} with maximum quality to {output_path}")
+            logger.info(f"Saving as {save_format} to {output_path}")
             
-            # Конвертируем в RGB для JPEG (JPEG не поддерживает прозрачность)
+            # Сохраняем с максимальным качеством 100%
             if save_format == 'JPEG':
-                # Создаем белый фон для JPEG
                 rgb_img = Image.new('RGB', img.size, (255, 255, 255))
-                # Вставляем RGBA изображение на белый фон
                 if img.mode == 'RGBA':
                     rgb_img.paste(img, mask=img.split()[3])
                 else:
                     rgb_img.paste(img)
-                # Сохраняем с максимальным качеством
+                # quality=100 для максимального качества
                 rgb_img.save(output_path, format='JPEG', quality=100, optimize=False, subsampling=0)
             else:
-                # Для PNG сохраняем без сжатия (максимальное качество)
+                # PNG без сжатия
                 img.save(output_path, format='PNG', optimize=False, compress_level=0)
             
             logger.info(f"Image saved successfully: {output_path}")
@@ -338,7 +361,8 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
         import traceback
         traceback.print_exc()
         return False
-
+    
+        
 def process_video(input_path: Path, output_path: Path, watermark_path: Path, position: str) -> bool:
     """Обрабатывает видео: накладывает водяной знак"""
     if not MOVIEPY_AVAILABLE:
@@ -1434,8 +1458,10 @@ async def send_album_results(chat_id: int, processed_files: List[Dict], failed_f
         # Отправляем файлы по одному
         for processed_file in processed_files:
             try:
-                # Создаем InputMedia с путем к файлу
-                input_media = InputMedia(str(processed_file["path"]))
+                file_path = processed_file["path"]
+                
+                # Создаем InputMedia для отправки
+                input_media = InputMedia(str(file_path))
                 
                 # Отправляем файл с текстом
                 await bot.send_message(
@@ -1468,7 +1494,6 @@ async def send_album_results(chat_id: int, processed_files: List[Dict], failed_f
         for file_index, error in failed_files:
             failed_text += f"{file_index}. {error}\n"
         
-        # Если слишком много ошибок, обрезаем сообщение
         if len(failed_text) > 4000:
             failed_text = failed_text[:3500] + "\n... (список обрезан)"
         
@@ -1477,7 +1502,9 @@ async def send_album_results(chat_id: int, processed_files: List[Dict], failed_f
                 await bot.send_message(chat_id, failed_text)
         except Exception as e:
             logger.error(f"Error sending failed files message: {e}")
-
+            
+            
+            
 def cleanup_album_files(files: List[Dict], processed_files: List[Dict]):
     """Очищает временные файлы после обработки альбома"""
     # Удаляем исходные файлы
@@ -1540,8 +1567,7 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
             return
         
         # Определяем итоговый файл
-        # Проверяем возможные расширения
-        possible_extensions = ['.png', '.jpg', '.jpeg', '.webp']
+        possible_extensions = ['.png', '.jpg', '.jpeg', '.webp', '.mp4']
         final_output = None
         
         for ext in possible_extensions:
@@ -1552,7 +1578,6 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
                 break
         
         if final_output is None:
-            # Если не нашли, используем путь из data, но меняем расширение на .jpg
             final_output = output_path.with_suffix('.jpg')
             if not final_output.exists():
                 logger.error(f"Output file not found: {final_output}")
@@ -1565,10 +1590,10 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
         if final_output.exists():
             crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
             
-            # Создаем InputMedia с путем к файлу
+            # Создаем InputMedia для отправки файла
             input_media = InputMedia(str(final_output))
             
-            # Отправляем файл с текстом
+            # Отправляем файл
             await bot.send_message(
                 chat_id=chat_id,
                 text=f"Ваш файл{crop_text} с водяным знаком готов!",
@@ -1601,6 +1626,7 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
             await bot.send_message(chat_id, "❌ Ошибка при обработке файла")
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
+            
             
 @dp.bot_started()
 async def handle_bot_started(event, context: Context):
