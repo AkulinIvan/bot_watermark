@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Optional, List, Dict
 from dotenv import load_dotenv
 from PIL import Image
+import filetype
+
 
 # Импортируем настройки из params.py
 from params import config
@@ -198,9 +200,18 @@ def change_filename(filename: str, suffix: str = "_wm") -> str:
         return f"{filename}{suffix}"
 
 def process_image(input_path: Path, output_path: Path, watermark_path: Path, position: str, crop_for_avatar: bool = True) -> bool:
-    """Обрабатывает изображение: изменяет размер, обрезает до квадрата, накладывает водяной знак"""
+    """Обрабатывает изображение: обрезает до квадрата, накладывает водяной знак в исходном размере"""
     try:
+        # Открываем изображение и получаем информацию о формате
+        with Image.open(input_path) as img_info:
+            original_format = img_info.format
+            logger.info(f"Original image format: {original_format}, size: {img_info.size}")
+        
+        # Открываем изображение в режиме RGBA для работы с прозрачностью
         with Image.open(input_path).convert("RGBA") as img:
+            # Сохраняем оригинальные размеры
+            original_width, original_height = img.size
+            
             # Обрезаем до квадрата если нужно
             if BotConfig.SQUARE and crop_for_avatar:
                 width, height = img.size
@@ -218,35 +229,51 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                         crop_box = (0, (height - width) // 2, width, (height + width) // 2)
                 
                 img = img.crop(crop_box)
-                img = img.resize((BotConfig.SQUARE_SIZE, BotConfig.SQUARE_SIZE), Image.Resampling.LANCZOS)
+                # Изменяем размер до SQUARE_SIZE если нужно
+                if BotConfig.SQUARE_SIZE and img.size != (BotConfig.SQUARE_SIZE, BotConfig.SQUARE_SIZE):
+                    img = img.resize((BotConfig.SQUARE_SIZE, BotConfig.SQUARE_SIZE), Image.Resampling.LANCZOS)
+                
+                final_width, final_height = img.size
+                logger.info(f"Image cropped to square: {final_width}x{final_height}")
             else:
-                # Если не нужно кадрировать для аватара, просто масштабируем до максимального размера
-                if max(img.size) > BotConfig.MAX_IMAGE_SIZE:
-                    ratio = BotConfig.MAX_IMAGE_SIZE / max(img.size)
-                    new_size = (int(img.size[0] * ratio), int(img.size[1] * ratio))
-                    img = img.resize(new_size, Image.Resampling.LANCZOS)
+                final_width, final_height = img.size
+                logger.info(f"Image kept original size: {final_width}x{final_height}")
             
             # Открываем водяной знак
             with Image.open(watermark_path).convert("RGBA") as watermark:
-                # Изменяем размер водяного знака (15% от ширины изображения)
-                wm_width = int(img.size[0] * 0.15)
-                wm_height = int(watermark.size[1] * (wm_width / watermark.size[0]))
-                watermark = watermark.resize((wm_width, wm_height), Image.Resampling.LANCZOS)
+                # НЕ ИЗМЕНЯЕМ размер водяного знака - оставляем исходный
+                logger.info(f"Watermark original size: {watermark.size}")
                 
-                # Вычисляем отступы
+                # Только если водяной знак больше изображения, уменьшаем его до 80% изображения
+                if watermark.size[0] > final_width or watermark.size[1] > final_height:
+                    # Если водяной знак больше изображения, масштабируем его до 80% от изображения
+                    max_width = int(final_width * 0.8)
+                    max_height = int(final_height * 0.8)
+                    
+                    # Масштабируем с сохранением пропорций
+                    ratio = min(max_width / watermark.size[0], max_height / watermark.size[1])
+                    new_width = int(watermark.size[0] * ratio)
+                    new_height = int(watermark.size[1] * ratio)
+                    
+                    watermark = watermark.resize((new_width, new_height), Image.Resampling.LANCZOS)
+                    logger.warning(f"Watermark was larger than image, resized to {new_width}x{new_height}")
+                else:
+                    logger.info(f"Watermark kept original size: {watermark.size}")
+                
+                # Вычисляем отступы (в пикселях)
                 left = BotConfig.MARGIN_LEFT
                 right = BotConfig.MARGIN_RIGHT
                 top = BotConfig.MARGIN_TOP
                 bottom = BotConfig.MARGIN_BOTTOM
                 
                 if BotConfig.MARGIN_LEFT > 0:
-                    left = (img.size[0] / 100) * BotConfig.MARGIN_LEFT
+                    left = (final_width / 100) * BotConfig.MARGIN_LEFT
                 if BotConfig.MARGIN_RIGHT > 0:
-                    right = (img.size[0] / 100) * BotConfig.MARGIN_RIGHT
+                    right = (final_width / 100) * BotConfig.MARGIN_RIGHT
                 if BotConfig.MARGIN_TOP > 0:
-                    top = (img.size[1] / 100) * BotConfig.MARGIN_TOP
+                    top = (final_height / 100) * BotConfig.MARGIN_TOP
                 if BotConfig.MARGIN_BOTTOM > 0:
-                    bottom = (img.size[1] / 100) * BotConfig.MARGIN_BOTTOM
+                    bottom = (final_height / 100) * BotConfig.MARGIN_BOTTOM
                 
                 left = max(left, BotConfig.MIN_LEFT)
                 right = max(right, BotConfig.MIN_RIGHT)
@@ -257,25 +284,59 @@ def process_image(input_path: Path, output_path: Path, watermark_path: Path, pos
                 if position == "LEFT+UP":
                     x, y = left, top
                 elif position == "RIGHT+UP":
-                    x, y = img.size[0] - watermark.size[0] - right, top
+                    x, y = final_width - watermark.size[0] - right, top
                 elif position == "LEFT+DOWN":
-                    x, y = left, img.size[1] - watermark.size[1] - bottom
+                    x, y = left, final_height - watermark.size[1] - bottom
                 elif position == "RIGHT+DOWN":
-                    x, y = img.size[0] - watermark.size[0] - right, img.size[1] - watermark.size[1] - bottom
+                    x, y = final_width - watermark.size[0] - right, final_height - watermark.size[1] - bottom
                 else:  # CENTER
-                    x, y = (img.size[0] - watermark.size[0]) // 2, (img.size[1] - watermark.size[1]) // 2
+                    x, y = (final_width - watermark.size[0]) // 2, (final_height - watermark.size[1]) // 2
+                
+                logger.info(f"Watermark placed at ({int(x)}, {int(y)}), size: {watermark.size}")
                 
                 # Накладываем водяной знак
                 img.paste(watermark, (int(x), int(y)), watermark)
             
-            # Сохраняем результат в PNG
-            output_path = output_path.with_suffix('.png')
-            img.save(output_path, format='PNG', optimize=True)
-            logger.info(f"Image saved to {output_path}")
+            # Сохраняем изображение в исходном формате с максимальным качеством
+            # Определяем формат для сохранения
+            save_format = original_format.upper() if original_format else 'PNG'
+            if save_format == 'JPG':
+                save_format = 'JPEG'
+            
+            # Определяем расширение файла
+            if save_format == 'JPEG':
+                output_path = output_path.with_suffix('.jpg')
+            elif save_format == 'PNG':
+                output_path = output_path.with_suffix('.png')
+            else:
+                # Для WEBP и других форматов сохраняем как PNG для сохранения прозрачности
+                save_format = 'PNG'
+                output_path = output_path.with_suffix('.png')
+            
+            logger.info(f"Saving as {save_format} with maximum quality to {output_path}")
+            
+            # Конвертируем в RGB для JPEG (JPEG не поддерживает прозрачность)
+            if save_format == 'JPEG':
+                # Создаем белый фон для JPEG
+                rgb_img = Image.new('RGB', img.size, (255, 255, 255))
+                # Вставляем RGBA изображение на белый фон
+                if img.mode == 'RGBA':
+                    rgb_img.paste(img, mask=img.split()[3])
+                else:
+                    rgb_img.paste(img)
+                # Сохраняем с максимальным качеством
+                rgb_img.save(output_path, format='JPEG', quality=100, optimize=False, subsampling=0)
+            else:
+                # Для PNG сохраняем без сжатия (максимальное качество)
+                img.save(output_path, format='PNG', optimize=False, compress_level=0)
+            
+            logger.info(f"Image saved successfully: {output_path}")
             return True
             
     except Exception as e:
         logger.error(f"Error processing image: {e}")
+        import traceback
+        traceback.print_exc()
         return False
 
 def process_video(input_path: Path, output_path: Path, watermark_path: Path, position: str) -> bool:
@@ -394,17 +455,51 @@ def delete_message_data(message_id: str):
     if file_path.exists():
         file_path.unlink()
 
-def get_attachments_from_message(message: Message) -> List[dict]:
-    """Извлекает вложения из сообщения"""
+def detect_file_type_by_content(file_path: Path) -> tuple:
+    """Определяет тип файла по его содержимому"""
+    try:
+        # Используем filetype для определения MIME типа
+        kind = filetype.guess(str(file_path))
+        
+        if kind is None:
+            logger.warning(f"Could not detect file type for {file_path}")
+            return None, 'application/octet-stream', f"file_{uuid.uuid4().hex}"
+        
+        mime_type = kind.mime
+        extension = kind.extension
+        
+        logger.info(f"Detected file type: MIME={mime_type}, extension={extension}")
+        
+        # Определяем тип для нашего бота
+        if mime_type.startswith('image/'):
+            # Генерируем имя файла с правильным расширением
+            file_name = f"image_{uuid.uuid4().hex}.{extension}"
+            return 'image', mime_type, file_name
+        elif mime_type.startswith('video/'):
+            file_name = f"video_{uuid.uuid4().hex}.{extension}"
+            return 'video', mime_type, file_name
+        else:
+            # Неподдерживаемый тип
+            logger.warning(f"Unsupported file type: {mime_type}")
+            return None, mime_type, f"file_{uuid.uuid4().hex}.{extension}"
+            
+    except Exception as e:
+        logger.error(f"Error detecting file type: {e}")
+        return None, 'application/octet-stream', f"file_{uuid.uuid4().hex}"
+    
+    
+async def get_attachments_from_message(message: Message) -> List[dict]:
+    """Извлекает вложения из сообщения (асинхронная версия)"""
     attachments = []
     
     if hasattr(message, 'message') and message.message:
         if hasattr(message.message, 'body') and message.message.body:
             if hasattr(message.message.body, 'attachments') and message.message.body.attachments:
                 for att in message.message.body.attachments:
-                    logger.info(f"Found attachment: {att}")
+                    logger.info(f"Found attachment: type={att.type if hasattr(att, 'type') else 'unknown'}")
                     att_type = att.type if hasattr(att, 'type') else None
                     
+                    # Обработка изображений
                     if att_type == 'image':
                         if hasattr(att, 'payload') and hasattr(att.payload, 'url'):
                             url = att.payload.url
@@ -416,6 +511,7 @@ def get_attachments_from_message(message: Message) -> List[dict]:
                                 'file_name': f"image_{uuid.uuid4().hex}.jpg"
                             })
                     
+                    # Обработка видео
                     elif att_type == 'video':
                         if hasattr(att, 'payload') and hasattr(att.payload, 'url'):
                             url = att.payload.url
@@ -424,8 +520,112 @@ def get_attachments_from_message(message: Message) -> List[dict]:
                                 'url': url,
                                 'file_id': getattr(att.payload, 'video_id', None),
                                 'mime_type': 'video/mp4',
-                                'file_name': f"video_{uuid.uuid4().hex}.mp4"  # Уже правильно
+                                'file_name': f"video_{uuid.uuid4().hex}.mp4"
                             })
+                    
+                    # Обработка файлов (включая изображения, отправленные как файлы)
+                    elif att_type == 'file':
+                        if hasattr(att, 'payload') and hasattr(att.payload, 'url'):
+                            url = att.payload.url
+                            file_name = getattr(att.payload, 'filename', None)
+                            mime_type = getattr(att.payload, 'mime_type', None)
+                            
+                            logger.info(f"File attachment: original_name={file_name}, mime_type={mime_type}")
+                            
+                            # Если нет имени файла или MIME типа, скачиваем и определяем
+                            if not file_name or not mime_type or mime_type == 'application/octet-stream':
+                                logger.info("Downloading file to detect type by content...")
+                                
+                                # Асинхронно скачиваем файл
+                                temp_file = await download_file_by_url(url)
+                                
+                                if temp_file and temp_file.exists():
+                                    # Определяем тип по содержимому (синхронная функция)
+                                    detected_type, detected_mime, new_file_name = detect_file_type_by_content(temp_file)
+                                    
+                                    if detected_type:
+                                        logger.info(f"Detected file type: {detected_type}, mime: {detected_mime}")
+                                        attachments.append({
+                                            'type': detected_type,
+                                            'url': url,
+                                            'file_id': getattr(att.payload, 'file_id', None),
+                                            'mime_type': detected_mime,
+                                            'file_name': new_file_name,
+                                            'temp_file': temp_file
+                                        })
+                                    else:
+                                        logger.warning(f"Could not detect file type, treating as image")
+                                        attachments.append({
+                                            'type': 'image',
+                                            'url': url,
+                                            'file_id': getattr(att.payload, 'file_id', None),
+                                            'mime_type': 'image/jpeg',
+                                            'file_name': f"image_{uuid.uuid4().hex}.jpg",
+                                            'temp_file': temp_file
+                                        })
+                                else:
+                                    logger.error("Failed to download file for type detection")
+                                    continue
+                            else:
+                                # Определяем тип по MIME типу
+                                detected_type = None
+                                if mime_type.startswith('image/'):
+                                    detected_type = 'image'
+                                elif mime_type.startswith('video/'):
+                                    detected_type = 'video'
+                                
+                                # Если не определили по MIME, пробуем по расширению
+                                if not detected_type and file_name and '.' in file_name:
+                                    file_ext = file_name.lower().split('.')[-1]
+                                    image_extensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'tiff']
+                                    video_extensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'flv', 'wmv']
+                                    
+                                    if file_ext in image_extensions:
+                                        detected_type = 'image'
+                                    elif file_ext in video_extensions:
+                                        detected_type = 'video'
+                                
+                                # По умолчанию считаем изображением
+                                if not detected_type:
+                                    detected_type = 'image'
+                                    logger.warning(f"Could not determine type, defaulting to image for {file_name}")
+                                
+                                attachments.append({
+                                    'type': detected_type,
+                                    'url': url,
+                                    'file_id': getattr(att.payload, 'file_id', None),
+                                    'mime_type': mime_type or ('image/jpeg' if detected_type == 'image' else 'video/mp4'),
+                                    'file_name': file_name or f"{detected_type}_{uuid.uuid4().hex}.jpg"
+                                })
+                    
+                    # Обработка других типов вложений
+                    elif hasattr(att, 'payload') and hasattr(att.payload, 'url'):
+                        url = att.payload.url
+                        logger.info(f"Unknown attachment type {att_type} with URL: {url}")
+                        
+                        # Асинхронно скачиваем для определения типа
+                        temp_file = await download_file_by_url(url)
+                        
+                        if temp_file and temp_file.exists():
+                            detected_type, detected_mime, new_file_name = detect_file_type_by_content(temp_file)
+                            
+                            if detected_type:
+                                attachments.append({
+                                    'type': detected_type,
+                                    'url': url,
+                                    'mime_type': detected_mime,
+                                    'file_name': new_file_name,
+                                    'temp_file': temp_file
+                                })
+                            else:
+                                # По умолчанию считаем изображением
+                                attachments.append({
+                                    'type': 'image',
+                                    'url': url,
+                                    'mime_type': 'image/jpeg',
+                                    'file_name': f"image_{uuid.uuid4().hex}.jpg",
+                                    'temp_file': temp_file
+                                })
     
     return attachments
 
@@ -765,14 +965,19 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
                 logger.warning(f"Attachment {idx} has no URL, skipping")
                 continue
             
-            # Скачиваем файл
-            file_path = await download_file_by_url(att['url'])
-            if not file_path:
-                logger.error(f"Failed to download attachment {idx}")
-                await bot.send_message(chat_id, f"❌ Ошибка при загрузке файла {idx + 1}")
-                continue
+            # Если уже есть временный файл, используем его
+            if 'temp_file' in att and att['temp_file']:
+                file_path = att['temp_file']
+                logger.info(f"Using pre-downloaded file: {file_path}")
+            else:
+                # Скачиваем файл
+                file_path = await download_file_by_url(att['url'])
+                if not file_path:
+                    logger.error(f"Failed to download attachment {idx}")
+                    await bot.send_message(chat_id, f"❌ Ошибка при загрузке файла {idx + 1}")
+                    continue
             
-            file_name = att.get('file_name', f"image_{uuid.uuid4().hex}.jpg")
+            file_name = att.get('file_name', f"file_{uuid.uuid4().hex}")
             chat_dir = get_chat_dir(user_id)
             final_path = chat_dir / file_name
             file_path.rename(final_path)
@@ -813,13 +1018,18 @@ async def handle_media_message(chat_id: int, user_id: int, attachments: List[dic
         for att in attachments:
             if 'url' not in att:
                 continue
-                
-            file_path = await download_file_by_url(att['url'])
-            if not file_path:
-                await bot.send_message(chat_id, "❌ Ошибка при загрузке файла")
-                return
             
-            file_name = att.get('file_name', f"{uuid.uuid4()}.jpg")
+            # Если уже есть временный файл, используем его
+            if 'temp_file' in att and att['temp_file']:
+                file_path = att['temp_file']
+                logger.info(f"Using pre-downloaded file: {file_path}")
+            else:
+                file_path = await download_file_by_url(att['url'])
+                if not file_path:
+                    await bot.send_message(chat_id, "❌ Ошибка при загрузке файла")
+                    return
+            
+            file_name = att.get('file_name', f"file_{uuid.uuid4().hex}")
             
             chat_dir = get_chat_dir(user_id)
             final_path = chat_dir / file_name
@@ -1329,13 +1539,33 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
             await bot.send_message(chat_id, error_msg)
             return
         
-        final_output = output_path.with_suffix('.png' if mime_type.startswith('image/') else '.mp4')
-        logger.info(f"Output file exists: {final_output.exists()}")
+        # Определяем итоговый файл
+        # Проверяем возможные расширения
+        possible_extensions = ['.png', '.jpg', '.jpeg', '.webp']
+        final_output = None
+        
+        for ext in possible_extensions:
+            test_path = output_path.with_suffix(ext)
+            if test_path.exists():
+                final_output = test_path
+                logger.info(f"Found output file: {final_output}")
+                break
+        
+        if final_output is None:
+            # Если не нашли, используем путь из data, но меняем расширение на .jpg
+            final_output = output_path.with_suffix('.jpg')
+            if not final_output.exists():
+                logger.error(f"Output file not found: {final_output}")
+                error_msg = "Не удалось найти обработанный файл"
+                await bot.send_message(chat_id, error_msg)
+                return
+        
+        logger.info(f"Output file exists: {final_output.exists()} at {final_output}")
         
         if final_output.exists():
             crop_text = " с кадрированием для аватарки" if crop_for_avatar else ""
             
-            # Создаем InputMedia
+            # Создаем InputMedia с путем к файлу
             input_media = InputMedia(str(final_output))
             
             # Отправляем файл с текстом
@@ -1358,7 +1588,7 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
         try:
             if file_path.exists():
                 file_path.unlink()
-            if final_output.exists():
+            if final_output and final_output.exists():
                 final_output.unlink()
         except Exception as e:
             logger.error(f"Error deleting temp files: {e}")
@@ -1371,7 +1601,7 @@ async def process_file(data: dict, watermark: dict, position: dict, crop_for_ava
             await bot.send_message(chat_id, "❌ Ошибка при обработке файла")
         except Exception as send_error:
             logger.error(f"Error sending error message: {send_error}")
-
+            
 @dp.bot_started()
 async def handle_bot_started(event, context: Context):
     """Обработчик нажатия кнопки 'Начать' в интерфейсе бота Max"""
@@ -1458,8 +1688,8 @@ async def handle_all_messages(message: Message, context: Context):
             if text:
                 logger.info(f"Text content: '{text}'")
     
-    # Получаем вложения
-    attachments = get_attachments_from_message(message)
+    # Получаем вложения (асинхронно)
+    attachments = await get_attachments_from_message(message)
     
     if attachments:
         logger.info(f"Found {len(attachments)} attachment(s)")
@@ -1482,7 +1712,38 @@ async def handle_all_messages(message: Message, context: Context):
         return
     
     logger.info("No content to process")
+
+def detect_file_type_by_content(file_path: Path) -> tuple:
+    """Определяет тип файла по его содержимому (синхронная версия)"""
+    try:
+        # Используем filetype для определения MIME типа
+        kind = filetype.guess(str(file_path))
         
+        if kind is None:
+            logger.warning(f"Could not detect file type for {file_path}")
+            return None, 'application/octet-stream', f"file_{uuid.uuid4().hex}"
+        
+        mime_type = kind.mime
+        extension = kind.extension
+        
+        logger.info(f"Detected file type: MIME={mime_type}, extension={extension}")
+        
+        # Определяем тип для нашего бота
+        if mime_type.startswith('image/'):
+            file_name = f"image_{uuid.uuid4().hex}.{extension}"
+            return 'image', mime_type, file_name
+        elif mime_type.startswith('video/'):
+            file_name = f"video_{uuid.uuid4().hex}.{extension}"
+            return 'video', mime_type, file_name
+        else:
+            logger.warning(f"Unsupported file type: {mime_type}")
+            return None, mime_type, f"file_{uuid.uuid4().hex}.{extension}"
+            
+    except Exception as e:
+        logger.error(f"Error detecting file type: {e}")
+        return None, 'application/octet-stream', f"file_{uuid.uuid4().hex}"
+    
+            
 async def main():
     """Главная функция"""
     logger.info("=" * 50)
